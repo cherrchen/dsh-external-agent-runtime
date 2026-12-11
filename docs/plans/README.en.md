@@ -1,0 +1,58 @@
+<div align="center">
+
+# Plans
+
+[中文](./README.md) | English
+
+</div>
+
+## What Belongs Here
+
+Implementation designs and execution plans for **individual, concrete tasks** only, such as:
+
+- A single feature;
+- A module refactor;
+- A migration;
+- An architectural change.
+
+## Directory Layout
+
+```text
+active/     per-task plans that are in progress or not yet started
+completed/  completed and archived per-task plans
+```
+
+Once a task is finished and verified, move its plan from `active/` to `completed/`:
+
+```text
+active/
+→
+completed/
+```
+
+Plans with long-term reference value should not be deleted.
+
+## What Does Not Belong Here
+
+- **Cross-version roadmaps, milestone schedules, or progress ledgers** (the Single Source of Truth is [`../roadmap/README.md`](../roadmap/README.md); never maintain them under `docs/plans/`);
+- Scratch TODOs for small tasks;
+- Abandoned drafts with no reference value (just delete those);
+- Formal design documents (goes to `../architecture/`, or use `../../.agent/templates/design.md`).
+
+## Current State
+
+active: none.
+
+completed:
+
+- [2026-10-20-dsh-plugin-scaffold.md](./completed/2026-10-20-dsh-plugin-scaffold.md) — DSH plugin scaffold initialization implementation plan (completed and archived; release status, numbering, and milestones live in the [roadmap](../roadmap/README.md)).
+
+## Naming Convention
+
+Use lowercase kebab-case, for example:
+
+```text
+YYYY-MM-DD-<short-title>.md
+```
+
+See the `.agent/templates/plan.md` template.

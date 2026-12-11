@@ -1,0 +1,58 @@
+<div align="center">
+
+# 开发计划（Plans）
+
+中文 | [English](./README.en.md)
+
+</div>
+
+## 这里存放什么
+
+仅存放**单次具体任务**（大型开发任务、重构或迁移）的实施设计与执行计划，例如：
+
+- 单次 feature 开发；
+- 模块 refactor；
+- 版本或架构 migration；
+- 单项 architectural change。
+
+## 目录结构
+
+```text
+active/     正在执行或尚未开始的单次任务计划
+completed/  已完成并归档的单次任务计划
+```
+
+任务完成并验证合入后，将计划从 `active/` 迁移到 `completed/`：
+
+```text
+active/
+→
+completed/
+```
+
+有长期参考价值的计划不应删除。
+
+## 不应该存放什么
+
+- **跨版本路线图、里程碑排期或进度总账**（唯一真源在 [`../roadmap/README.md`](../roadmap/README.md)，严禁在 `docs/plans/` 内维护）；
+- 小型任务的临时 TODO；
+- 已被放弃且无参考价值的草稿（可直接删除）；
+- 正式设计文档（放入 `../architecture/` 或使用 `../../.agent/templates/design.md`）。
+
+## 当前状态
+
+active：暂无。
+
+completed：
+
+- [2026-10-20-dsh-plugin-scaffold.md](./completed/2026-10-20-dsh-plugin-scaffold.md) — DSH 插件脚手架初始化实施计划（已完成归档；版本进度、编号口径与发布状态见[路线图](../roadmap/README.md)）。
+
+## 推荐命名
+
+使用小写中划线命名，例如：
+
+```text
+YYYY-MM-DD-<short-title>.md
+```
+
+可参考 `.agent/templates/plan.md` 模板。
