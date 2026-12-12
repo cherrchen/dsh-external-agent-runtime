@@ -123,14 +123,3 @@ jobs:
         run: gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes-file release-notes.md "$TARBALL"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Register and verify the npm trusted publisher
-        if: env.RELEASE_TAG == 'v0.0.1'
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/bootstrap.npmrc
-        run: |
-          test -n "$NPM_TOKEN"
-          printf '%s\n' "//registry.npmjs.org/:_authToken=\${NPM_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
-          npm trust github dsh-ear --repository cherrchen/dsh-ear --file release.yml --allow-publish --yes
-          npm trust list dsh-ear

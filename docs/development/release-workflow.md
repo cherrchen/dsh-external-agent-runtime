@@ -73,7 +73,7 @@ node scripts/release-notes.mjs v0.1.0   # 本地预览，输出 markdown
 
 ## 首次发布
 
-首发 `0.0.1` 已由 npm 接收，原工作流取消后不再重复发布。恢复步骤使用 npm 已发布归档，比对其 SHA-512 和包内容，再补齐 GitHub Release。npm 来源证明指向首次运行的工作流提交 `cfd2006`。首发凭证仅用于登记[可信发布者](https://docs.npmjs.com/trusted-publishers/)，后续发布只用 OIDC。
+首发 `0.0.1` 已由 npm 接收，原工作流取消后不再重复发布。恢复步骤使用 npm 已发布归档，比对其 SHA-512 和包内容，再补齐 GitHub Release。npm 来源证明指向首次运行的工作流提交 `cfd2006`。[可信发布者](https://docs.npmjs.com/trusted-publishers/)由包维护者在 npm 侧登记，工作流只使用 OIDC，无静态令牌回退。
 
 ## 验证
 
