@@ -70,7 +70,7 @@ pnpm verify:all
 安装进 DSH 运行时并检查组合：
 
 ```sh
-dsh plugin --profile web add /path/to/repo/packages/plugin
+dsh plugin --profile web add dsh-ear
 dsh --profile web --dump-config | grep -A4 'dsh-ear'
 ```
 

@@ -45,6 +45,9 @@ active：暂无。
 
 completed：
 
+- [2026-12-12-release-review.md](./completed/2026-12-12-release-review.md) — MVP 代码审查与发布演练
+- [2026-12-11-external-agent-runtime-initial.md](./completed/2026-12-11-external-agent-runtime-initial.md) — 运行时初始实现
+
 - [2026-10-20-dsh-plugin-scaffold.md](./completed/2026-10-20-dsh-plugin-scaffold.md) — DSH 插件脚手架初始化实施计划（已完成归档；版本进度、编号口径与发布状态见[路线图](../roadmap/README.md)）。
 
 ## 推荐命名

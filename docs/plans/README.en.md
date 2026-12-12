@@ -45,6 +45,9 @@ active: none.
 
 completed:
 
+- [2026-12-12-release-review.md](./completed/2026-12-12-release-review.md) — MVP code review and release rehearsal
+- [2026-12-11-external-agent-runtime-initial.md](./completed/2026-12-11-external-agent-runtime-initial.md) — Initial runtime implementation
+
 - [2026-10-20-dsh-plugin-scaffold.md](./completed/2026-10-20-dsh-plugin-scaffold.md) — DSH plugin scaffold initialization implementation plan (completed and archived; release status, numbering, and milestones live in the [roadmap](../roadmap/README.md)).
 
 ## Naming Convention

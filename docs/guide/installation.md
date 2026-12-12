@@ -16,7 +16,7 @@ dsh plugin --profile web add <来源>
 
 `<来源>` 三种形态（详见[用户指南：各安装来源的差异](./README.md#各安装来源的差异)）：
 
-- **npm 注册表（发布后）**：`dsh plugin add dsh-ear`——包名即 `dsh-ear`（无 scope），预构建产物即装即用；
+- **npm 注册表**：`dsh plugin add dsh-ear`——包名即 `dsh-ear`（无 scope），预构建产物即装即用；
 - **本地目录 / 打包 tarball**：`dsh plugin add /path/to/packages/plugin` 或 `dsh plugin add ./dsh-ear-<ver>.tgz`——发布形态，产物即装即用；
 - **GitHub**：`dsh plugin add github:cherrchen/dsh-ear#vX.Y.Z`——装的是源码，`add` 时由包内 `prepare` 脚本构建，`allowBuilds` 需含本包；
 - **从源码 checkout**：`pnpm link:` 链接本地仓库（需先 `pnpm build` 生成 `lib/`）。

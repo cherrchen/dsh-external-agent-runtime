@@ -12,7 +12,7 @@
 - 安装方式、受支持的上游运行时与已知限制见 [README](./README.md)。
 - 每个版本的实施证据、编号口径与发布状态见[路线图 §进度总账](./docs/roadmap/README.md#进度总账)；GitHub Release 的正文由 `scripts/release-notes.mjs` 从 commit 历史生成，是本文件之外的完整原始清单。
 
-## [Unreleased]
+## [0.0.1] - 2026-12-12
 
 ### Added
 
@@ -30,3 +30,5 @@
 - 修复首次安装时未配置外部 Agent 导致插件无法启用的问题。
 - 浏览器的 Agent 选择器仅接收展示信息，启动参数、环境变量和运行时选项保留在宿主端。
 - 并发恢复同一会话时共用一个 Agent。永久恢复失败会释放空闲等待者，工具发布失败会关闭新建的端点。
+
+[0.0.1]: https://github.com/cherrchen/dsh-ear/releases/tag/v0.0.1

@@ -56,7 +56,18 @@ jobs:
           echo "TARBALL=$tarball" >> "$GITHUB_ENV"
 
       # Publish the exact archive checked above and attached to the release.
-      - name: Publish to npm
+      - name: Bootstrap dsh-ear on npm
+        if: github.ref == 'refs/tags/v0.0.1'
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          test -n "$NPM_TOKEN"
+          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/bootstrap.npmrc"
+          printf '%s\n' "//registry.npmjs.org/:_authToken=\${NPM_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
+          npm publish "$TARBALL" --access public --provenance
+
+      - name: Publish to npm via OIDC
+        if: github.ref != 'refs/tags/v0.0.1'
         run: npm publish "$TARBALL" --access public --provenance
 
       - name: Generate the release notes
@@ -66,3 +77,12 @@ jobs:
         run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file release-notes.md "$TARBALL"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Register and verify the npm trusted publisher
+        if: github.ref == 'refs/tags/v0.0.1'
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/bootstrap.npmrc
+        run: |
+          npm trust github dsh-ear --repository cherrchen/dsh-ear --file release.yml --allow-publish --yes
+          npm trust list dsh-ear

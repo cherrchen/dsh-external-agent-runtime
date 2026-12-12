@@ -12,7 +12,7 @@ This file records the user-visible changes of every **released** version.
 - Installation, supported upstream runtimes, and known limitations are in the [README](./README.en.md).
 - Per-release implementation evidence, numbering, and release state live in the [roadmap progress ledger](./docs/roadmap/README.en.md#progress-ledger); GitHub Release bodies are generated from commit history by `scripts/release-notes.mjs` and are the complete raw list beyond this file.
 
-## [Unreleased]
+## [0.0.1] - 2026-12-12
 
 ### Added
 
@@ -30,3 +30,5 @@ This file records the user-visible changes of every **released** version.
 - The plugin now starts on a fresh installation without any configured agents.
 - The browser agent picker now receives only display metadata. Launch arguments, environment variables and runtime options stay on the host.
 - Concurrent restores share one agent. Permanent restore failures release idle waiters, and failed tool publication closes the new endpoint.
+
+[0.0.1]: https://github.com/cherrchen/dsh-ear/releases/tag/v0.0.1

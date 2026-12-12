@@ -70,7 +70,7 @@ Internal packages are consumed as TypeScript source via `workspace:*`; `packages
 Install into a DSH runtime and inspect the composition:
 
 ```sh
-dsh plugin --profile web add /path/to/repo/packages/plugin
+dsh plugin --profile web add dsh-ear
 dsh --profile web --dump-config | grep -A4 'dsh-ear'
 ```
 

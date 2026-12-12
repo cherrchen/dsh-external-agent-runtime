@@ -71,9 +71,7 @@ node scripts/release-notes.mjs v0.1.0   # 本地预览，输出 markdown
 
 ## 首次发布
 
-先由维护者确认 npm 包名、发布权限及[可信发布配置](https://docs.npmjs.com/trusted-publishers/)。若尚不能为新包登记该工作流，应在推送标签前确定首次授权方式。当前工作流只配置 OIDC，不会自动创建授权关系。不要把本地 dry-run 视为已获授权。
-
-完成文档准备、提交和门禁后，从插件版本 `0.0.0` 执行一次 `pnpm release 0.0.1 --tag`。核实标签、插件版本与两份 CHANGELOG 一致，再按上文推送。后续使用常规 bump。
+仅 `v0.0.1` 使用 GitHub Actions 的 `NPM_TOKEN` 进行首次发布和 npm 可信发布者登记。发布后核对 npm 归档、GitHub 附件和 [npm 可信发布配置](https://docs.npmjs.com/trusted-publishers/)，移除首发分支及仓库密钥。后续发布仅使用 OIDC。
 
 ## 验证
 
