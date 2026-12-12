@@ -1,0 +1,121 @@
+[
+  {
+    "seq": 2,
+    "event": {
+      "type": "session.state",
+      "state": "running"
+    }
+  },
+  {
+    "seq": 3,
+    "event": {
+      "type": "turn.started",
+      "turnId": "turn-3",
+      "inputIds": [
+        "input-2"
+      ]
+    }
+  },
+  {
+    "seq": 4,
+    "event": {
+      "type": "tool.observed",
+      "call": {
+        "id": "tc-1",
+        "title": "Read file",
+        "kind": "read",
+        "status": "in-progress",
+        "origin": "harness-native",
+        "content": [],
+        "locations": [
+          {
+            "path": "/tmp/x.txt",
+            "line": 3
+          }
+        ],
+        "rawInput": {
+          "path": "/tmp/x.txt"
+        }
+      },
+      "turnId": "turn-3"
+    }
+  },
+  {
+    "seq": 5,
+    "event": {
+      "type": "tool.observed",
+      "call": {
+        "id": "tc-1",
+        "title": "Read file",
+        "kind": "read",
+        "status": "completed",
+        "origin": "harness-native",
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "file body"
+            }
+          }
+        ],
+        "locations": [
+          {
+            "path": "/tmp/x.txt",
+            "line": 3
+          }
+        ],
+        "rawInput": {
+          "path": "/tmp/x.txt"
+        },
+        "rawOutput": {
+          "bytes": 9
+        }
+      },
+      "turnId": "turn-3"
+    }
+  },
+  {
+    "seq": 6,
+    "event": {
+      "type": "message.delta",
+      "role": "assistant",
+      "content": {
+        "type": "text",
+        "text": "done"
+      },
+      "turnId": "turn-3"
+    }
+  },
+  {
+    "seq": 7,
+    "event": {
+      "type": "turn.ended",
+      "turnId": "turn-3",
+      "outcome": {
+        "kind": "completed"
+      }
+    }
+  },
+  {
+    "seq": 8,
+    "event": {
+      "type": "session.state",
+      "state": "idle"
+    }
+  },
+  {
+    "seq": 9,
+    "event": {
+      "type": "session.state",
+      "state": "closing"
+    }
+  },
+  {
+    "seq": 10,
+    "event": {
+      "type": "session.state",
+      "state": "closed"
+    }
+  }
+]

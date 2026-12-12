@@ -22,10 +22,10 @@
  * node scripts/upgrade-dsh.mjs --print-installed   # report the resolved tree
  *
  * pnpm install --no-frozen-lockfile --config.minimumReleaseAge=0
- * DSH_PLUGIN_SCAFFOLD_COMPAT=warn pnpm verify:all
+ * DSH_EAR_COMPAT=warn pnpm verify:all
  * ```
  *
- * Reverting is `git checkout -- package.json pnpm-workspace.yaml pnpm-lock.yaml`.
+ * Reverting is `git checkout -- packages/plugin/package.json pnpm-workspace.yaml pnpm-lock.yaml`.
  * That is safe in CI, which always runs on a clean checkout, and it is the ONLY
  * way back this script offers on purpose — a backup file would be a second
  * source of truth for "what the pin was".
@@ -46,7 +46,9 @@ import { npmOutput } from './lib/npm-cli.mjs'
 import { cordisPin } from './lib/cordis-pin.mjs'
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const MANIFEST = join(REPO_ROOT, 'package.json')
+// The publishable package carries every DSH pin; the workspace root is private
+// and declares none.
+const MANIFEST = join(REPO_ROOT, 'packages', 'plugin', 'package.json')
 const WORKSPACE = join(REPO_ROOT, 'pnpm-workspace.yaml')
 
 /** Whether a dependency name belongs to the upstream harness. */
@@ -65,7 +67,7 @@ function isDshPackage(name) {
 function latestPrerelease() {
   const raw = npmOutput(['view', '@deepseek-ai/dsh', 'versions', '--json'])
   const versions = JSON.parse(raw)
-  const prereleases = versions.filter(version => version.includes('-'))
+  const prereleases = versions.filter((version) => version.includes('-'))
   const newest = prereleases.at(-1)
   if (newest === undefined) throw new Error('@deepseek-ai/dsh has published no pre-release')
   return newest
@@ -85,7 +87,12 @@ function latestPrerelease() {
  * @returns the exact cordis version to pin.
  */
 function cordisRequiredBy(dshVersion) {
-  const raw = npmOutput(['view', `@deepseek-ai/dsh@${dshVersion}`, 'dependencies.@deepseek-ai/cordis', '--json'])
+  const raw = npmOutput([
+    'view',
+    `@deepseek-ai/dsh@${dshVersion}`,
+    'dependencies.@deepseek-ai/cordis',
+    '--json',
+  ])
   const range = JSON.parse(raw)
   return cordisPin(range)
 }
@@ -118,51 +125,72 @@ function repointManifest(version, cordisVersion) {
 }
 
 /**
- * Repoint the release-age allowances.
+ * Repoint the release-age allowances and pin the upstream tree for the probe.
  *
  * Every upstream release is published minutes before this repository uses it, so
- * `minimumReleaseAge` would otherwise reject it outright (ADR-0002). Only the
- * entries already listed are rewritten; the upgrade lane additionally installs
- * with `--config.minimumReleaseAge=0`, because a candidate release drags in every
- * transitive `@deepseek-ai/*` package and enumerating those here would turn a
- * throwaway probe into a 200-line diff.
+ * `minimumReleaseAge` would otherwise reject it outright (ADR-0002). The probe
+ * additionally installs with `--config.minimumReleaseAge=0`, because a
+ * candidate release drags in every transitive `@deepseek-ai/*` package and
+ * enumerating those here would turn a throwaway probe into a 200-line diff.
+ *
+ * `minimumReleaseAgeExclude` entries are rewritten only when the block already
+ * exists — the committed pin keeps none while it is past the release-age gate,
+ * and a promotion commit adds whatever a fresh pin needs.
+ *
+ * The `overrides:` block IS always injected: upstream prerelease dependency
+ * ranges may admit a later release in the same minor line, and a direct dev pin
+ * alone does not make the runtime carried by `dsh` coherent — its resolution
+ * hook can override that direct copy with a transitive one. The pinned names
+ * come from the plugin manifest's own DSH declarations, not a second
+ * inventory. These overrides are workspace-only and restored with the probe's
+ * files.
  *
  * Editing the YAML as TEXT is deliberate: a parse-and-dump round trip would drop
  * the comments that explain why each allowance exists.
  * @param version - the release to pin.
- * @param cordisVersion - the exact cordis version to write into the cordis allowance.
- * @returns the number of rewritten entries.
+ * @param cordisVersion - the exact cordis version to write into the cordis pin.
+ * @returns the number of rewritten release-age entries.
  */
 function repointWorkspace(version, cordisVersion) {
   const source = readFileSync(WORKSPACE, 'utf8')
   let count = 0
-  let updated = source.replace(/^(\s*- '@deepseek-ai\/dsh(?:-[\w-]+)?)@[^']+'$/gmu, (line, prefix) => {
-    count += 1
-    return `${prefix}@${version}'`
-  })
-  const cordisLine = /^(\s*- '@deepseek-ai\/cordis@)[^']+'$/mu
-  if (!cordisLine.test(updated)) {
-    throw new Error('[upgrade] pnpm-workspace.yaml has no @deepseek-ai/cordis release-age entry to repoint')
+  let updated = source
+  const hasAllowances = /^minimumReleaseAgeExclude:/mu.test(updated)
+  if (hasAllowances) {
+    updated = updated.replace(/^(\s*- '@deepseek-ai\/dsh(?:-[\w-]+)?)@[^']+'$/gmu, (line, prefix) => {
+      count += 1
+      return `${prefix}@${version}'`
+    })
+    updated = updated.replace(/^(\s*- '@deepseek-ai\/cordis@)[^']+'$/mu, (line, prefix) => {
+      count += 1
+      return `${prefix}${cordisVersion}'`
+    })
   }
-  updated = updated.replace(cordisLine, `$1${cordisVersion}'`)
-  count += 1
   // Upstream prerelease dependency ranges may admit a later release in the
   // same minor line. A direct dev pin alone does not make the runtime carried
   // by `dsh` coherent: its resolution hook can override that direct copy with
   // a transitive one. Pin the known DSH tree for this probe as well. Names
-  // come from the existing exact release-age entries, not a second inventory.
+  // come from the plugin manifest's DSH declarations — the same inventory the
+  // compatibility contract inspects.
   // These overrides are workspace-only and restored with the probe's files.
   const marker = '# BEGIN DSH probe overrides'
   updated = updated.replace(/\n# BEGIN DSH probe overrides\n[\s\S]*?# END DSH probe overrides\n?/u, '\n')
   if (/^overrides:/mu.test(updated)) {
-    throw new Error('[upgrade] workspace has custom overrides; merge probe pins explicitly instead of replacing them')
+    throw new Error(
+      '[upgrade] workspace has custom overrides; merge probe pins explicitly instead of replacing them',
+    )
   }
-  const names = [...new Set([...updated.matchAll(/^\s*- '(@deepseek-ai\/dsh(?:-[\w-]+)?)@[^']+'$/gmu)]
-    .map(match => match[1]))].sort()
-  updated = updated.trimEnd() + `\n\n${marker}\noverrides:\n`
-    + `  '@deepseek-ai/cordis': '${cordisVersion}'\n`
-    + names.map(name => `  '${name}': '${version}'\n`).join('')
-    + '# END DSH probe overrides\n'
+  const manifest = JSON.parse(readFileSync(MANIFEST, 'utf8'))
+  const declared = { ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies }
+  const names = [...new Set(Object.keys(declared).filter(isDshPackage))].sort()
+  if (names.length === 0)
+    throw new Error('[upgrade] the plugin manifest declares no @deepseek-ai/dsh* packages to pin')
+  updated =
+    updated.trimEnd() +
+    `\n\n${marker}\noverrides:\n` +
+    `  '@deepseek-ai/cordis': '${cordisVersion}'\n` +
+    names.map((name) => `  '${name}': '${version}'\n`).join('') +
+    '# END DSH probe overrides\n'
   writeFileSync(WORKSPACE, updated)
   return count
 }
@@ -191,7 +219,9 @@ function printInstalled() {
 
 const [argument] = process.argv.slice(2)
 if (argument === undefined) {
-  console.error('usage: node scripts/upgrade-dsh.mjs <version> | --latest-prerelease | --print-latest-prerelease | --print-installed')
+  console.error(
+    'usage: node scripts/upgrade-dsh.mjs <version> | --latest-prerelease | --print-latest-prerelease | --print-installed',
+  )
   process.exit(2)
 }
 
@@ -220,6 +250,8 @@ console.log(`[upgrade] devDependencies rewritten: ${changed.length}`)
 for (const entry of changed) console.log(`           ${entry}`)
 console.log(`[upgrade] release-age allowances rewritten: ${allowances}`)
 console.log('[upgrade] next: pnpm install --no-frozen-lockfile --config.minimumReleaseAge=0')
-console.log('[upgrade] then: DSH_PLUGIN_SCAFFOLD_COMPAT=warn pnpm verify:all')
-console.log('[upgrade] revert: git checkout -- package.json pnpm-workspace.yaml pnpm-lock.yaml')
+console.log('[upgrade] then: DSH_EAR_COMPAT=warn pnpm verify:all')
+console.log(
+  '[upgrade] revert: git checkout -- packages/plugin/package.json pnpm-workspace.yaml pnpm-lock.yaml',
+)
 console.log('[upgrade]         ^ reverts those files to HEAD entirely — commit or stash first')

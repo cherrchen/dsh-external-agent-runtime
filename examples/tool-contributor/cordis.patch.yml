@@ -1,0 +1,9 @@
+# Example tool contributor: mounts one cordis row that registers contributed
+# tools through the externalAgentRuntime service. The row injects the service,
+# so it simply does not start when dsh-ear
+# is absent or its compat gate refused the host.
+- insert:
+    - id: dsh-ear-example-tool-contributor
+      name: dsh-ear-example-tool-contributor
+      inject:
+        - externalAgentRuntime

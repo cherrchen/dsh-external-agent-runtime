@@ -1,0 +1,102 @@
+[
+  {
+    "seq": 6,
+    "event": {
+      "type": "session.state",
+      "state": "running"
+    }
+  },
+  {
+    "seq": 7,
+    "event": {
+      "type": "turn.started",
+      "turnId": "turn-3",
+      "inputIds": [
+        "input-2"
+      ]
+    }
+  },
+  {
+    "seq": 8,
+    "event": {
+      "type": "session.info",
+      "title": "Reply with exactly the word OK and do nothing else."
+    }
+  },
+  {
+    "seq": 9,
+    "event": {
+      "type": "reasoning.delta",
+      "content": {
+        "type": "text",
+        "text": "The user wants the exact word \"OK\" as the final output, with no additional punctuation. This means the response must be precisely \"OK\" and nothing else."
+      },
+      "turnId": "turn-3"
+    }
+  },
+  {
+    "seq": 10,
+    "event": {
+      "type": "message.delta",
+      "role": "assistant",
+      "content": {
+        "type": "text",
+        "text": "OK"
+      },
+      "turnId": "turn-3"
+    }
+  },
+  {
+    "seq": 11,
+    "event": {
+      "type": "usage.reported",
+      "usage": {
+        "contextUsed": 11767,
+        "contextSize": 262144
+      },
+      "turnId": "turn-3"
+    }
+  },
+  {
+    "seq": 12,
+    "event": {
+      "type": "usage.reported",
+      "usage": {
+        "contextUsed": 11767,
+        "contextSize": 262144
+      },
+      "turnId": "turn-3"
+    }
+  },
+  {
+    "seq": 13,
+    "event": {
+      "type": "turn.ended",
+      "turnId": "turn-3",
+      "outcome": {
+        "kind": "completed"
+      }
+    }
+  },
+  {
+    "seq": 14,
+    "event": {
+      "type": "session.state",
+      "state": "idle"
+    }
+  },
+  {
+    "seq": 15,
+    "event": {
+      "type": "session.state",
+      "state": "closing"
+    }
+  },
+  {
+    "seq": 16,
+    "event": {
+      "type": "session.state",
+      "state": "closed"
+    }
+  }
+]

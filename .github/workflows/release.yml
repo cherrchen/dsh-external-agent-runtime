@@ -31,15 +31,15 @@ jobs:
           version: 11.25.0
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version-file: .node-version
           cache: pnpm
 
-      - name: Check that the tag matches package.json
+      - name: Check that the tag matches the publishable package version
         run: |
           tag="${GITHUB_REF_NAME}"
-          version="v$(node -p "require('./package.json').version")"
+          version="v$(node -p "require('./packages/plugin/package.json').version")"
           if [ "$tag" != "$version" ]; then
-            echo "::error::Tag $tag does not match the package.json version $version"
+            echo "::error::Tag $tag does not match the publishable package version $version (packages/plugin/package.json)"
             exit 1
           fi
 
@@ -50,13 +50,13 @@ jobs:
 
       - name: Pack and verify the tarball contents
         run: |
-          pnpm pack --pack-destination dist
+          pnpm --filter dsh-ear pack --pack-destination dist
           tarball="$(ls dist/*.tgz)"
           echo "TARBALL=$tarball" >> "$GITHUB_ENV"
           # Full completeness gate: required members, every exports target,
           # every cordis.patch.yml module, and every relative import the
-          # packed lib/*.js entry files follow.
-          node scripts/check-pack.mjs
+          # packed lib/*.js entry files follow (packs its own temp copy).
+          pnpm pack:check
 
       # npm trusted publishing (OIDC): no static token exists in this repo.
       # The package's Publish settings on npmjs.com list this repository and
@@ -64,7 +64,7 @@ jobs:
       # exchanges it for a short-lived publish credential itself (no
       # registry-url/npmrc auth needed).
       - name: Publish to npm
-        run: pnpm publish --no-git-checks --provenance
+        run: pnpm --filter dsh-ear publish --no-git-checks --provenance
 
       - name: Generate the release notes
         run: node scripts/release-notes.mjs "$GITHUB_REF_NAME" > release-notes.md

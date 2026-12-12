@@ -1,0 +1,106 @@
+{
+  "packages": {
+    "contracts": { "lines": 93, "branches": 70, "functions": 100 },
+    "core": { "lines": 95, "branches": 87, "functions": 95 },
+    "testing": { "lines": 89, "branches": 70, "functions": 90 },
+    "plugin": { "lines": 89, "branches": 82, "functions": 79 },
+    "adapter-acp": { "lines": 88, "branches": 76, "functions": 88 },
+    "adapter-dsh": { "lines": 95, "branches": 87, "functions": 90 },
+    "tool-bridge-mcp": { "lines": 87, "branches": 65, "functions": 86 }
+  },
+  "modules": {
+    "packages/core/src/application/runtime-session.ts": { "lines": 93, "branches": 86, "functions": 93 },
+    "packages/core/src/application/tool-authority.ts": { "lines": 97, "branches": 88, "functions": 97 },
+    "packages/core/src/application/runtime-service.ts": { "lines": 97, "branches": 84, "functions": 100 },
+    "packages/core/src/application/runtime-registry.ts": { "lines": 85, "branches": 100, "functions": 66 },
+    "packages/adapter-acp/src/projection/config-options.ts": {
+      "lines": 100,
+      "branches": 97,
+      "functions": 100
+    },
+    "packages/adapter-acp/src/projection/session-update.ts": {
+      "lines": 100,
+      "branches": 83,
+      "functions": 100
+    },
+    "packages/adapter-acp/src/projection/tool-calls.ts": { "lines": 96, "branches": 80, "functions": 100 },
+    "packages/adapter-acp/src/session/acp-session.ts": { "lines": 84, "branches": 66, "functions": 84 },
+    "packages/adapter-acp/src/session/connection.ts": { "lines": 90, "branches": 76, "functions": 96 },
+    "packages/adapter-acp/src/transport/acp-process.ts": { "lines": 92, "branches": 82, "functions": 94 },
+    "packages/adapter-dsh/src/agent/approvals.ts": {
+      "lines": 95,
+      "branches": 90,
+      "functions": 95
+    },
+    "packages/adapter-dsh/src/agent/content.ts": { "lines": 100, "branches": 100, "functions": 100 },
+    "packages/adapter-dsh/src/agent/external-agent.ts": { "lines": 94, "branches": 80, "functions": 91 },
+    "packages/adapter-dsh/src/agent/inbox.ts": { "lines": 100, "branches": 96, "functions": 100 },
+    "packages/adapter-dsh/src/agent/model.ts": { "lines": 100, "branches": 100, "functions": 100 },
+    "packages/adapter-dsh/src/agent/outcomes.ts": { "lines": 100, "branches": 100, "functions": 100 },
+    "packages/adapter-dsh/src/lifecycle/transactions.ts": { "lines": 100, "branches": 83, "functions": 50 },
+    "packages/adapter-dsh/src/lifecycle/veto.ts": { "lines": 100, "branches": 100, "functions": 100 },
+    "packages/adapter-dsh/src/persistence/binding-store.ts": {
+      "lines": 100,
+      "branches": 100,
+      "functions": 100
+    },
+    "packages/adapter-dsh/src/persistence/plugin-records.ts": {
+      "lines": 100,
+      "branches": 89,
+      "functions": 100
+    },
+    "packages/adapter-dsh/src/projection/external-runtime.ts": {
+      "lines": 95,
+      "branches": 90,
+      "functions": 90
+    },
+    "packages/adapter-dsh/src/projection/map.ts": {
+      "lines": 95,
+      "branches": 95,
+      "functions": 95
+    },
+    "packages/adapter-dsh/src/remote.ts": { "lines": 91, "branches": 85, "functions": 100 },
+    "packages/adapter-dsh/src/service.ts": { "lines": 85, "branches": 70, "functions": 87 },
+    "packages/plugin/src/client/index.ts": { "lines": 80, "branches": 90, "functions": 70 },
+    "packages/plugin/src/client/locales.ts": { "lines": 90, "branches": 90, "functions": 90 },
+    "packages/plugin/src/client/nodes.ts": { "lines": 90, "branches": 65, "functions": 85 },
+    "packages/plugin/src/client/projection.ts": {
+      "lines": 95,
+      "branches": 95,
+      "functions": 95
+    },
+    "packages/plugin/src/client/records.ts": {
+      "lines": 95,
+      "branches": 90,
+      "functions": 95
+    },
+    "packages/plugin/src/client/rpc.ts": { "lines": 95, "branches": 95, "functions": 95 },
+    "packages/plugin/src/client/surface-utils.ts": {
+      "lines": 95,
+      "branches": 90,
+      "functions": 95
+    },
+    "packages/plugin/src/client/surfaces.tsx": {
+      "lines": 85,
+      "branches": 75,
+      "functions": 75
+    },
+    "packages/plugin/src/client/views.tsx": {
+      "lines": 90,
+      "branches": 85,
+      "functions": 85
+    },
+    "packages/plugin/src/client/wire.ts": { "lines": 75, "branches": 70, "functions": 60 },
+    "packages/plugin/src/compat.ts": { "lines": 100, "branches": 87, "functions": 100 },
+    "packages/plugin/src/schema-validator.ts": { "lines": 100, "branches": 90, "functions": 100 },
+    "packages/plugin/src/service.ts": { "lines": 80, "branches": 68, "functions": 50 },
+    "packages/tool-bridge-mcp/src/auth.ts": { "lines": 95, "branches": 95, "functions": 95 },
+    "packages/tool-bridge-mcp/src/endpoint-state.ts": { "lines": 75, "branches": 45, "functions": 95 },
+    "packages/tool-bridge-mcp/src/exposure.ts": { "lines": 95, "branches": 95, "functions": 95 },
+    "packages/tool-bridge-mcp/src/http-endpoint.ts": { "lines": 93, "branches": 68, "functions": 82 },
+    "packages/tool-bridge-mcp/src/mcp-map.ts": { "lines": 92, "branches": 75, "functions": 95 },
+    "packages/tool-bridge-mcp/src/mcp-server.ts": { "lines": 95, "branches": 45, "functions": 95 },
+    "packages/tool-bridge-mcp/src/socket-transport.ts": { "lines": 68, "branches": 40, "functions": 70 },
+    "packages/tool-bridge-mcp/src/stdio-endpoint.ts": { "lines": 89, "branches": 62, "functions": 92 }
+  }
+}

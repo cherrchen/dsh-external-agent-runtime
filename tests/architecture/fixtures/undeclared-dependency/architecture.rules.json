@@ -1,0 +1,8 @@
+{
+  "packages": {
+    "@dsh-ear/core": {
+      "allowedWorkspaceDeps": ["@dsh-ear/contracts"],
+      "forbiddenExternalPrefixes": []
+    }
+  }
+}

@@ -9,11 +9,11 @@
 
 插件行（`cordis.patch.yml` 的 insert，恰好三行）：
 
-| id | name | 职责 |
-| --- | --- | --- |
-| `dsh-plugin-scaffold-compat` | `…/compat` | 启动门禁：`classifyInstallation()` 判定，`unsupported`/`mixed`/`incomplete` 抛 `DshCompatUnsupportedError` |
-| `dsh-plugin-scaffold-service` | `…/service` | 宿主服务半部：`dshPluginScaffold` 服务键（inject `dshPluginScaffoldCompat`） |
-| `dsh-plugin-scaffold-client` | 裸包名 | client 图锚点：web 客户端图只从裸包名行读 `dsh.client` |
+| id                            | name        | 职责                                                                                                       |
+| ----------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------- |
+| `dsh-plugin-scaffold-compat`  | `…/compat`  | 启动门禁：`classifyInstallation()` 判定，`unsupported`/`mixed`/`incomplete` 抛 `DshCompatUnsupportedError` |
+| `dsh-plugin-scaffold-service` | `…/service` | 宿主服务半部：`dshPluginScaffold` 服务键（inject `dshPluginScaffoldCompat`）                               |
+| `dsh-plugin-scaffold-client`  | 裸包名      | client 图锚点：web 客户端图只从裸包名行读 `dsh.client`                                                     |
 
 **验证证据（2026-10-20）**：`pnpm verify:all` 全绿——lint / typecheck / build（`lib/index.js`、`lib/service.js`、`lib/compat.js` + `lib/client.js` 闭包工厂）/ vitest 39 通过（1 项升级车道用例在 enforce 模式下按设计跳过）/ `smoke:compose` 17 项通过（真实 `dsh plugin add` 后 `--dump-config` 逐字节对照：恰好三行插入、上游行零改动）/ `pack:check`（tarball 19 成员齐全、import 图闭合）/ `smoke:packed` 对打包产物复跑组合冒烟通过；`pnpm compat:check` 与 `pnpm docs:check` 独立通过。
 

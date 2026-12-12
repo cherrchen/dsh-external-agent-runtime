@@ -26,7 +26,7 @@ CHANGELOG 与 GitHub Release 正文的分工是刻意的，不要用其中一个
 
 ## 一次性配置
 
-- **scope 已存在**：`package.json` 里使用的 npm scope（脚手架默认 `@dsh-electron`）必须已在 npm 上注册且你有发布权限；派生项目按 README 的重命名清单替换包名后，同步替换本节与 npm 侧的 scope。
+- **包名可用**：发布包是**无 scope** 的 `dsh-ear`（`packages/plugin/package.json`）。npm 上该名字必须未被占用，且你有发布权限；scope 注册一节不再适用。
 - **Trusted publishing（OIDC）**：包在 npm 上存在后，在其 Publish settings → Trusted publisher 中登记本仓库与 `release.yml`。此后发布凭 GitHub Actions 的 OIDC 身份完成（`id-token: write` 权限），仓库不保存任何 npm 凭证，也无需配置 Secret。若在 npm 侧登记了 environment 名，还需给 publish job 声明同名 `environment:`。
 
 ## 版本号变更：`scripts/bump-version.mjs`
@@ -56,20 +56,20 @@ node scripts/release-notes.mjs v0.1.0   # 本地预览，输出 markdown
 
 ## Tag 规范与版本一致性
 
-- tag 形如 `v0.1.0`，必须等于 `v` + `package.json` 的 `version`。`release.yml` 在 publish 前强制校验，不一致直接失败——tag 与包内容永不错位。
+- tag 形如 `v0.1.0`，必须等于 `v` + **`packages/plugin/package.json`** 的 `version`（`scripts/bump-version.mjs` 只改这一个 manifest）。`release.yml` 在 publish 前强制校验，不一致直接失败——tag 与包内容永不错位。
 - 推送方式：`git push origin main --follow-tags`。
 
 ## `release.yml` 流程
 
-1. **verify**：`uses: ./.github/workflows/ci.yml`，完整复用 CI 门禁（支持版本 × 启用 OS 矩阵、`compat:check`、组合冒烟、`pack:check` / `smoke:packed`、`docs:check`）。CI 末尾的 `gate` job（`if: always()`）只在 `releases` 与 `verify` 都恰好 `success` 时通过——矩阵被跳过或取消时 gate 失败，整个 called workflow 也随之失败。
+1. **verify**：`uses: ./.github/workflows/ci.yml`，完整复用 CI 门禁（支持版本 × 启用 OS 矩阵上的全量门禁清单、`compat:check`、组合冒烟、`pack:check` / `smoke:packed`、`docs:check`，以及钉住版本上的 `test:host` + `test:e2e` host-e2e 车道）。CI 末尾的 `gate` job（`if: always()`）只在 `releases`、`verify` 与 `host-e2e` 都恰好 `success` 时通过——矩阵被跳过或取消时 gate 失败，整个 called workflow 也随之失败。
 2. **publish**（`needs: verify`，ubuntu-latest）：
-   - 校验 tag 与 `package.json` 版本一致；
+   - 校验 tag 与 **`packages/plugin/package.json`** 的 `version` 一致（发布版本的唯一载体；根 `package.json` 是私有 workspace 根，不参与发版）；
    - `pnpm install --frozen-lockfile && pnpm build`（`lib/` 不进 git，tarball 必须现构建；client 制品须在 pack 前就绪）；
-   - `node scripts/check-pack.mjs` 校验 tarball：必备文件、每个 `exports` 目标、`cordis.patch.yml` 引用的每个模块、传递依赖的共享 chunk 全部在内（见 [client-bundle-not-in-boot-graph](../troubleshooting/client-bundle-not-in-boot-graph.md)）；
-   - `pnpm publish --no-git-checks --provenance` 发布（`--no-git-checks` 是因为 Actions 中处于 detached HEAD）；认证走 npm trusted publishing（OIDC），`package.json` 的 `repository` 字段与 job 的 `id-token: write` 权限是它的前提；
+   - `pnpm --filter dsh-ear pack --pack-destination dist` 产出 `dist/dsh-ear-<version>.tgz`，`pnpm pack:check` 校验 tarball：必备文件、每个 `exports` 目标、`cordis.patch.yml` 引用的每个模块、传递依赖的共享 chunk 全部在内（见 [client-bundle-not-in-boot-graph](../troubleshooting/client-bundle-not-in-boot-graph.md)）；
+   - `pnpm --filter dsh-ear publish --no-git-checks --provenance` 发布（`--no-git-checks` 是因为 Actions 中处于 detached HEAD）；认证走 npm trusted publishing（OIDC），`package.json` 的 `repository` 字段与 job 的 `id-token: write` 权限是它的前提；
    - 用 `gh release create` 创建 GitHub Release：正文来自 release-notes 脚本，tarball 作为 Release 资产。
 
-`pnpm publish` 的公共访问由 `package.json` 的 `publishConfig.access: "public"` 保证（scoped 包必需）。认证完全依赖 trusted publishing：npm 侧登记的仓库 + workflow 与本次运行必须一致，否则 OIDC 换取发布凭证会被 registry 拒绝（404/403）。
+`pnpm publish` 的公共访问由 `package.json` 的 `publishConfig.access: "public"` 保证（无 scope 包本就公开，此字段显式声明意图）。认证完全依赖 trusted publishing：npm 侧登记的仓库 + workflow 与本次运行必须一致，否则 OIDC 换取发布凭证会被 registry 拒绝（404/403）。
 
 ## 首次发版（`v0.1.0`，未完成）
 
@@ -92,4 +92,4 @@ git push origin main --follow-tags
 
 - 发版前本地跑通与 CI 相同的完整门禁：`pnpm lint && pnpm typecheck && pnpm build && pnpm test && pnpm smoke`，外加 `pnpm compat:check`、`pnpm pack:check` 与 `pnpm docs:check`。
 - 打 tag 前确认：`package.json` 的 `version`、CHANGELOG 的新条目（中英两份）与即将打出的 tag 三者指的是同一个版本。
-- 发版完成后到 [npmjs 包页面](https://www.npmjs.com/package/@dsh-electron/dsh-plugin-scaffold) 与 GitHub Releases 页面确认版本、附件与 Release Note。
+- 发版完成后到 [npmjs 包页面](https://www.npmjs.com/package/dsh-ear) 与 GitHub Releases 页面确认版本、附件与 Release Note。

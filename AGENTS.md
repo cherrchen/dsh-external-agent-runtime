@@ -27,7 +27,7 @@ Do not keep important project knowledge only in chat history, issue comments, or
 
 ## Documentation Locations
 
-- `docs/roadmap/` — cross-version roadmap, milestones, version numbering, and progress ledger (`docs/roadmap/README.md` is the single source of truth for release *state*)
+- `docs/roadmap/` — cross-version roadmap, milestones, version numbering, and progress ledger (`docs/roadmap/README.md` is the single source of truth for release _state_)
 - `docs/requirements/` — requirements
 - `docs/architecture/` — architecture and system design
 - `docs/decisions/` — Architecture Decision Records
@@ -39,7 +39,7 @@ Do not keep important project knowledge only in chat history, issue comments, or
 - `.agent/note/` — durable Agent-oriented project knowledge
 - `.agent/templates/` — templates used by Coding Agents
 - `.agent/skills/documentation/SKILL.md` — documentation maintenance rules
-- `CHANGELOG.md` / `CHANGELOG.en.md` — the user-visible changes of every released version, one section per release. This is the only home for "what changed in version X": the roadmap progress ledger (`docs/roadmap/README.md`) owns release *state*, the CHANGELOG owns release *content*. Each release updates it before the tag is created (see `docs/development/release-workflow.md`).
+- `CHANGELOG.md` / `CHANGELOG.en.md` — the user-visible changes of every released version, one section per release. This is the only home for "what changed in version X": the roadmap progress ledger (`docs/roadmap/README.md`) owns release _state_, the CHANGELOG owns release _content_. Each release updates it before the tag is created (see `docs/development/release-workflow.md`).
 
 ## Documentation Maintenance
 
@@ -90,18 +90,16 @@ The changelog is maintained as a bilingual pair too (`CHANGELOG.md` / `CHANGELOG
 
 ## Current Project State
 
-The project is the out-of-tree DSH plugin scaffold (`@dsh-electron/dsh-plugin-scaffold`): a runnable starting point for future DSH plugins, containing the bundle skeleton, the compatibility contract, the build/test/smoke chain, and the documentation system, without any product behavior of its own.
+The project is the **DSH External Agent Runtime** framework (`dsh-ear`, `v0.0.0`, unreleased): a hexagonal, protocol-agnostic runtime that hosts external agent harnesses (Codex, Claude Code, Devin, …) inside DeepSeek Harness over ACP. The pnpm workspace holds `packages/contracts` (pure TS public types), `packages/core` (domain/application/ports, contracts-only), `packages/testing` (test doubles), `packages/adapter-acp` (Generic ACP Adapter), `packages/adapter-dsh` (DSH Integration Adapter — ExternalAgent, plugin-owned create/resume transactions, fail-closed `agent/created` veto, ignorable plugin records), `packages/tool-bridge-mcp` (session-scoped MCP endpoints: loopback Streamable HTTP + stdio proxy), and `packages/plugin` (the only publishable package — the DSH composition root wiring runtime + adapters + the Remote service). Progress, numbering and release state have exactly one home: the progress ledger in `docs/roadmap/README.md` (with the active implementation plan in `docs/plans/active/2026-12-11-external-agent-runtime-initial.md`). The user-visible changes of each released version have exactly one home as well: `CHANGELOG.md` / `CHANGELOG.en.md`, which every release updates in the same change.
 
-The repository is in its initialization stage (`v0.0.0`, unreleased). Progress, numbering and release state have exactly one home: the progress ledger in `docs/roadmap/README.md` (with the archived initialization plan in `docs/plans/completed/2026-10-20-dsh-plugin-scaffold.md`). The user-visible changes of each released version have exactly one home as well: `CHANGELOG.md` / `CHANGELOG.en.md`, which every release updates in the same change.
-
-When deriving a real plugin from this scaffold, follow the rename checklist in the README before writing feature code.
+The scaffold-era bundle invariants (compat gate, client-graph anchor, optional-peer loading, peer/allowlist sync) still hold — see the six invariants below; they were written for the scaffold and remain binding.
 
 Six invariants that must survive future changes:
 
-1. **The client-graph anchor stays.** The web client-module scan reads this package's `dsh.client` only from a loader row mounted at the bare package name — subpath rows are never client rows. `cordis.patch.yml` must keep the `dsh-plugin-scaffold-client` row (`name` = the bare package name, backed by the barrel's no-op `apply`), or `lib/client.js` never reaches the browser and the sidebar contribution silently disappears. See `docs/troubleshooting/client-bundle-not-in-boot-graph.md`.
-2. **The compatibility gate is a precondition, not a diagnostic.** The `dsh-plugin-scaffold-compat` row provides `dshPluginScaffoldCompat`, and cordis will not start a row whose injected service is missing — so an unsupported or mixed installation makes the gated rows simply not exist. Keep that injection on any new row that reads host services; a refused gate must degrade to "plugin not installed", never to a dead or half-mounted profile. Version-dependent code belongs only in `src/compat/`, and it must probe *structure* (which export exists? is the return thenable?) rather than compare version strings; packages the plugin never loads at run time (host-mounted services, type-only peers) must not testify from a plugin-private copy — see `HOST_SERVICE_PACKAGES` vs `RUNTIME_OPTIONAL_PACKAGES` in `src/compat/dsh-version.ts`.
-3. **`DSH_PLUGIN_SCAFFOLD_COMPAT=warn` has exactly one legitimate caller: the upgrade lane.** `mixed` and `incomplete` verdicts are refused even under `warn`; only a coherent-but-unlisted `unsupported` release is let through, loudly. Never set it in production, in docs aimed at users, or to make a red check go away. A derived plugin renames this variable together with the rest of the scaffold identifiers.
-4. **Promoting a release is a human act.** A green upgrade lane is evidence a release *could* be supported — it never edits `SUPPORTED_DSH_RELEASES` or `peerDependencies` on its own. The promotion diff is reviewed like any other change.
+1. **The client-graph anchor stays.** The web client-module scan reads this package's `dsh.client` only from a loader row mounted at the bare package name — subpath rows are never client rows. `packages/plugin/cordis.patch.yml` must keep the `dsh-ear-client` row (`name` = the bare package name, backed by the barrel's no-op `apply`), or `lib/client.js` never reaches the browser and the sidebar contribution silently disappears. See `docs/troubleshooting/client-bundle-not-in-boot-graph.md`.
+2. **The compatibility gate is a precondition, not a diagnostic.** The `dsh-ear-compat` row provides `externalAgentRuntimeCompat`, and cordis will not start a row whose injected service is missing — so an unsupported or mixed installation makes the gated rows simply not exist. Keep that injection on any new row that reads host services; a refused gate must degrade to "plugin not installed", never to a dead or half-mounted profile. Version-dependent code belongs only in `packages/plugin/src/compat/`, and it must probe _structure_ (which export exists? is the return thenable?) rather than compare version strings; packages the plugin never loads at run time (host-mounted services, type-only peers) must not testify from a plugin-private copy — see `HOST_SERVICE_PACKAGES` vs `RUNTIME_OPTIONAL_PACKAGES` in `packages/plugin/src/compat/dsh-version.ts`.
+3. **`DSH_EAR_COMPAT=warn` has exactly one legitimate caller: the upgrade lane.** `mixed` and `incomplete` verdicts are refused even under `warn`; only a coherent-but-unlisted `unsupported` release is let through, loudly. Never set it in production, in docs aimed at users, or to make a red check go away. A derived plugin renames this variable together with the rest of the scaffold identifiers.
+4. **Promoting a release is a human act.** A green upgrade lane is evidence a release _could_ be supported — it never edits `SUPPORTED_DSH_RELEASES` or `peerDependencies` on its own. The promotion diff is reviewed like any other change.
 5. **peers and the allowlist move together.** `SUPPORTED_DSH_RELEASES`, every `@deepseek-ai/dsh*` entry in `peerDependencies`, the devDependency pin, and the installed tree must agree; `pnpm compat:check` fails when any pair drifts. Never widen one without the other.
 6. **Optional peers load on demand, never at import time.** Any optional peer a derived plugin consumes must go through dynamic `import()` (or not be consumed at all); a static value import would turn an optional peer into a hard dependency and make an absent-but-legal installation look broken. "Package missing" and "package failed to evaluate" are different diagnoses and must not be collapsed.
 
@@ -112,11 +110,16 @@ The canonical gate list, in CI order:
 ```bash
 pnpm compat:check   # allowlist / peers / dev pin / installed tree agree
 pnpm lint           # oxlint
-pnpm typecheck      # tsc -p tsconfig.host.json && tsc -p tsconfig.client.json, noEmit
+pnpm format:check   # prettier --check
+pnpm typecheck      # every workspace package + tests/ + scripts/
+pnpm arch:check     # package boundary rules, declared deps, cycle detection
 pnpm build          # declarations + tsdown bundle (host ESM + browser client)
-pnpm test           # vitest; asserts the BUILT lib/ artifacts, so build first
+pnpm test           # vitest projects; plugin specs assert BUILT lib/ artifacts, so build first
+pnpm test:host      # real-DSH-host integration lane (opt-in; needs pnpm build first)
+pnpm test:coverage  # vitest --coverage → coverage/coverage-summary.json
+pnpm coverage:check # non-regression against coverage-baseline.json
 pnpm smoke          # smoke:compose — real `dsh plugin add` into a scratch $DSH_HOME
-pnpm pack:check     # tarball members, exports targets, patch-referenced modules
+pnpm pack:check     # tarball members, exports targets, patch-referenced modules, zero @dsh-ear refs
 pnpm smoke:packed   # the composition smoke against the packed tarball
 pnpm docs:check     # documentation structure check
 ```
@@ -130,4 +133,4 @@ Details live in `docs/development/plugin-development-workflow.md`; when the two 
 - Never modify any package in the upstream repository (deepseek-harness). All deliverables are out-of-tree, installed through `dsh plugin add` or composed via the bundle patch.
 - Import only through package entry points. Never deep-import `pkg/src/*`: the published tarballs do not ship those files (see `docs/decisions/ADR-0002-upstream-coupling-policy.md`).
 - `@deepseek-ai/dsh*` packages are `peerDependencies` at exact allowlisted versions — the host provides the single copy the plugin runs against.
-- The DSH development pin is `0.2.1-rc.2`; the allowlist is `src/compat/dsh-version.ts`'s `SUPPORTED_DSH_RELEASES`.
+- The DSH development pin is `0.2.2-rc.5`; the allowlist is `packages/plugin/src/compat/dsh-version.ts`'s `SUPPORTED_DSH_RELEASES`.

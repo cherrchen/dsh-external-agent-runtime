@@ -1,0 +1,163 @@
+/**
+ * The Runtime Event Contract: the protocol-neutral projection of what an
+ * external harness reported. Events are OBSERVATIONS (AD-09): consuming a
+ * `tool.observed` event never executes anything, and no event may be
+ * synthesized for facts the harness did not report (model requests, token
+ * usage, system prompts, unobservable reasoning steps).
+ *
+ * @module @dsh-ear/contracts/events
+ */
+
+import type { ToolCallContent, OutputContent } from './content.ts'
+import type { RuntimeFailure } from './errors.ts'
+import type {
+  ContributedToolId,
+  InputId,
+  ObservedToolCallId,
+  PermissionRequestId,
+  RuntimeSessionId,
+  TurnId,
+} from './ids.ts'
+import type { JsonValue } from './json.ts'
+import type { SessionState, TurnOutcome } from './session.ts'
+
+/** Category hint for an observed tool call; drives presentation only. */
+export type ObservedToolKind =
+  'read' | 'edit' | 'delete' | 'move' | 'search' | 'execute' | 'think' | 'fetch' | 'switch-mode' | 'other'
+
+/** Lifecycle of an observed tool call as reported by the harness. */
+export type ObservedToolStatus = 'pending' | 'in-progress' | 'completed' | 'failed'
+
+/**
+ * Who executed an observed tool call. The framework never executes
+ * `harness-native` calls; `contributed-tool` calls are executed only through
+ * the Tool Contribution authorization path, never because this event arrived.
+ */
+export type ObservedToolOrigin = 'harness-native' | 'contributed-tool'
+
+/** The merged, current snapshot of one observed tool call. */
+export interface ObservedToolCall {
+  readonly id: ObservedToolCallId
+  readonly title: string
+  readonly kind: ObservedToolKind
+  readonly status: ObservedToolStatus
+  readonly origin: ObservedToolOrigin
+  /** Set when `origin` is `contributed-tool` and the call targeted a known contributed tool. */
+  readonly contributedToolId?: ContributedToolId
+  readonly content: readonly ToolCallContent[]
+  readonly locations: readonly { readonly path: string; readonly line?: number }[]
+  readonly rawInput?: JsonValue
+  readonly rawOutput?: JsonValue
+}
+
+/** One entry of a harness-published plan. */
+export interface PlanEntry {
+  readonly content: string
+  readonly priority: 'high' | 'medium' | 'low'
+  readonly status: 'pending' | 'in-progress' | 'completed'
+}
+
+/** One option the harness offers for a permission request. */
+export interface PermissionOption {
+  readonly optionId: string
+  readonly name: string
+  readonly kind: 'allow-once' | 'allow-always' | 'reject-once' | 'reject-always'
+}
+
+/** A harness asking the host user to approve one of its own operations. */
+export interface PermissionRequest {
+  readonly id: PermissionRequestId
+  readonly turnId?: TurnId
+  readonly toolCall?: ObservedToolCall
+  readonly options: readonly PermissionOption[]
+}
+
+/** The host's answer to a permission request. */
+export type PermissionOutcome =
+  { readonly kind: 'selected'; readonly optionId: string } | { readonly kind: 'cancelled' }
+
+/** One runtime-owned configuration option (model, mode, reasoning effort, …). */
+export interface ConfigOption {
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+  /** Semantic category hint, e.g. `model`, `mode`, `thought-level`; unknown categories are opaque. */
+  readonly category?: string
+  readonly currentValue: string
+  readonly values: readonly { readonly value: string; readonly name: string; readonly description?: string }[]
+}
+
+/** A slash command the harness advertises. */
+export interface AvailableCommand {
+  readonly name: string
+  readonly description: string
+  readonly inputHint?: string
+}
+
+/** Usage figures exactly as reported by the harness; never derived or estimated by the framework. */
+export interface ReportedUsage {
+  readonly contextUsed?: number
+  readonly contextSize?: number
+  readonly cost?: { readonly amount: number; readonly currency: string }
+}
+
+/** One runtime event. */
+export type RuntimeEvent =
+  | { readonly type: 'session.state'; readonly state: SessionState; readonly failure?: RuntimeFailure }
+  | { readonly type: 'turn.started'; readonly turnId: TurnId; readonly inputIds: readonly InputId[] }
+  | { readonly type: 'turn.ended'; readonly turnId: TurnId; readonly outcome: TurnOutcome }
+  | {
+      readonly type: 'message.delta'
+      readonly turnId?: TurnId
+      /** Harness-assigned message identity, when the protocol provides one. */
+      readonly messageId?: string
+      readonly role: 'assistant' | 'user'
+      readonly content: OutputContent
+    }
+  | {
+      readonly type: 'reasoning.delta'
+      readonly turnId?: TurnId
+      readonly messageId?: string
+      readonly content: OutputContent
+    }
+  | { readonly type: 'tool.observed'; readonly turnId?: TurnId; readonly call: ObservedToolCall }
+  | { readonly type: 'plan.updated'; readonly turnId?: TurnId; readonly entries: readonly PlanEntry[] }
+  | { readonly type: 'permission.requested'; readonly request: PermissionRequest }
+  | {
+      readonly type: 'permission.resolved'
+      readonly requestId: PermissionRequestId
+      readonly outcome: PermissionOutcome
+    }
+  | { readonly type: 'config.updated'; readonly options: readonly ConfigOption[] }
+  | { readonly type: 'commands.updated'; readonly commands: readonly AvailableCommand[] }
+  | { readonly type: 'session.info'; readonly title?: string }
+  | { readonly type: 'usage.reported'; readonly turnId?: TurnId; readonly usage: ReportedUsage }
+  | {
+      /** A harness event with no equivalent above; consumers that do not know `namespace` ignore it. */
+      readonly type: 'extension'
+      readonly namespace: string
+      readonly name: string
+      readonly turnId?: TurnId
+      readonly payload: JsonValue
+    }
+
+/** The event type discriminants. */
+export type RuntimeEventType = RuntimeEvent['type']
+
+/** One event as delivered to subscribers. */
+export interface RuntimeEventEnvelope {
+  readonly sessionId: RuntimeSessionId
+  /** Dense, per-session, monotonic delivery sequence starting at 0. */
+  readonly seq: number
+  /** Epoch milliseconds when the framework received the event. */
+  readonly at: number
+  /**
+   * The harness replayed this event from its own history while re-attaching
+   * (`load` strategy). Hosts that already hold that history must not record it again.
+   */
+  readonly replay?: true
+  readonly event: RuntimeEvent
+}
+
+/** Subscriber callback; must not throw (failures are contained and logged). */
+export type RuntimeEventListener = (envelope: RuntimeEventEnvelope) => void

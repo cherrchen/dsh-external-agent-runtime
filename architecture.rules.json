@@ -1,0 +1,48 @@
+{
+  "packages": {
+    "@dsh-ear/contracts": {
+      "allowedWorkspaceDeps": [],
+      "forbiddenExternalPrefixes": [
+        "@deepseek-ai/",
+        "cordis",
+        "@agentclientprotocol/",
+        "@modelcontextprotocol/",
+        "node:child_process",
+        "node:net",
+        "node:http"
+      ]
+    },
+    "@dsh-ear/core": {
+      "allowedWorkspaceDeps": ["@dsh-ear/contracts"],
+      "forbiddenExternalPrefixes": [
+        "@deepseek-ai/",
+        "cordis",
+        "@agentclientprotocol/",
+        "@modelcontextprotocol/",
+        "node:child_process",
+        "node:net",
+        "node:http"
+      ]
+    },
+    "@dsh-ear/testing": {
+      "allowedWorkspaceDeps": ["@dsh-ear/contracts", "@dsh-ear/core"],
+      "forbiddenExternalPrefixes": []
+    },
+    "dsh-ear": {
+      "allowedWorkspaceDeps": ["*"],
+      "forbiddenExternalPrefixes": []
+    },
+    "@dsh-ear/adapter-acp": {
+      "allowedWorkspaceDeps": ["@dsh-ear/contracts", "@dsh-ear/core"],
+      "forbiddenExternalPrefixes": []
+    },
+    "@dsh-ear/tool-bridge-mcp": {
+      "allowedWorkspaceDeps": ["@dsh-ear/contracts", "@dsh-ear/core"],
+      "forbiddenExternalPrefixes": ["@deepseek-ai/", "cordis", "@agentclientprotocol/", "node:child_process"]
+    },
+    "@dsh-ear/adapter-dsh": {
+      "allowedWorkspaceDeps": ["@dsh-ear/contracts", "@dsh-ear/core"],
+      "forbiddenExternalPrefixes": []
+    }
+  }
+}

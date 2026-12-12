@@ -1,0 +1,135 @@
+/* External-agent slot surfaces: header badge + config modal, composer dock
+ * notice, and create dialog. Token-only styling, matching the density of
+ * the native chrome without copying class names. */
+
+.muted {
+  color: var(--dsw-alias-label-tertiary, #888);
+  font-size: 13px;
+}
+
+.error {
+  color: var(--dsw-alias-state-danger-primary, #c0392b);
+  font-size: 13px;
+}
+
+/* --- Header badge + config modal ----------------------------------------- */
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tag {
+  flex: none;
+}
+
+.agentId {
+  color: var(--dsw-alias-label-secondary, #666);
+  font-size: 12px;
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.configGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.configGroupTitle {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-tertiary, #888);
+}
+
+.configRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.configName {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.configHint {
+  color: var(--dsw-alias-label-tertiary, #888);
+  font-size: 12px;
+}
+
+.configSelect {
+  flex: none;
+  min-width: 10rem;
+  max-width: 16rem;
+}
+
+/* --- Composer dock notice ------------------------------------------------- */
+
+.dockNotice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--dsw-alias-border-l1, #ddd);
+  border-radius: 6px;
+  color: var(--dsw-alias-label-secondary, #666);
+  font-size: 12px;
+}
+
+.dockText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dockSettings {
+  flex: none;
+  margin-left: auto;
+}
+
+/* --- Create dialog -------------------------------------------------------- */
+
+.dialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dialogRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dialogLabel {
+  flex: none;
+  width: 5rem;
+  font-size: 13px;
+  color: var(--dsw-alias-label-secondary, #666);
+}
+
+.dialogSelect {
+  flex: 1;
+  min-width: 0;
+}
+
+.cwdField {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}

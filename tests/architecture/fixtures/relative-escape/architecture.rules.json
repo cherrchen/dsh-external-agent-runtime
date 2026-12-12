@@ -1,0 +1,12 @@
+{
+  "packages": {
+    "@dsh-ear/contracts": {
+      "allowedWorkspaceDeps": [],
+      "forbiddenExternalPrefixes": []
+    },
+    "@dsh-ear/core": {
+      "allowedWorkspaceDeps": ["@dsh-ear/contracts"],
+      "forbiddenExternalPrefixes": []
+    }
+  }
+}

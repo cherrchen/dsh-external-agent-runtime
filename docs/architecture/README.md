@@ -29,7 +29,13 @@
 
 ## 当前状态
 
-尚无单独的架构文档。脚手架当前的结构由根 README 的「项目结构」与 [DSH 插件 bundle 参考](../reference/dsh-plugin-bundle.md)描述；此前的取舍见 `../decisions/` 中的 ADR。派生项目在实现真实插件行为后，应在这里补充其架构设计。
+- [架构总览](./overview.md)：定位、六边形结构、关键运行时流程与实现状态；
+- [Port 与 Adapter 合同](./port-contracts.md)：各 Port 职责与通用约束；
+- [会话生命周期与 Runtime Binding](./session-lifecycle.md)：创建、输入、恢复、分离与关闭；
+- [工具贡献与授权模型](./tool-authority.md)：贡献、注入、授权与撤销；
+- [事件投影](./event-projection.md)：RuntimeEvent 到宿主事件的投影边界；
+- [ACP Adapter](./acp-adapter.md)：Generic ACP Adapter 的映射、协商与投影事实。
+- [DSH Integration](./dsh-integration.md)：adapter-dsh 的创建/恢复事务、回合驱动、插件记录、fail-closed veto 与真实 Host 验证。
 
 ## 推荐命名
 

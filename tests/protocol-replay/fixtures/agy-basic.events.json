@@ -1,0 +1,133 @@
+[
+  {
+    "seq": 3,
+    "event": {
+      "type": "session.state",
+      "state": "running"
+    }
+  },
+  {
+    "seq": 4,
+    "event": {
+      "type": "turn.started",
+      "turnId": "turn-3",
+      "inputIds": [
+        "input-2"
+      ]
+    }
+  },
+  {
+    "seq": 5,
+    "event": {
+      "type": "commands.updated",
+      "commands": [
+        {
+          "name": "goal",
+          "description": "Run until the specified goal is completely finished."
+        },
+        {
+          "name": "compact",
+          "description": "Compact the conversation now (summarize history to free up the context window)."
+        },
+        {
+          "name": "schedule",
+          "description": "Run an instruction on a recurring schedule or as a one-time timer."
+        },
+        {
+          "name": "browser",
+          "description": "Invoke a browser agent for web tasks."
+        },
+        {
+          "name": "plan",
+          "description": "Plan carefully before executing a task."
+        },
+        {
+          "name": "grill-me",
+          "description": "Interview me to align on a plan."
+        },
+        {
+          "name": "learn",
+          "description": "Reflect on recent successes or corrections to capture reusable skills or rules."
+        },
+        {
+          "name": "agy-customizations",
+          "description": "Comprehensive guide and reference for the Antigravity Customization System. Use to explain how customizations work, their loading priority, discovery mechanisms, and to guide the creation of skills, rules, plugins, hooks, and MCP servers."
+        },
+        {
+          "name": "antigravity-guide",
+          "description": "Provides a comprehensive guide, quick reference, and sitemap for Google Antigravity (AGY), including the Antigravity CLI (agy), Antigravity 2.0, Antigravity IDE, Python SDK, slash commands, keybindings, and customizations (skills, rules, MCP, sidecars). Activate this skill when the user asks questions about how to use, configure, or customize Antigravity, AGY, the agy CLI, the Antigravity IDE, or Antigravity 2.0."
+        },
+        {
+          "name": "dsh-compat-matrix",
+          "description": "为任意 DSH 插件建立、诊断和扩展上游版本兼容矩阵；适用于运行时版本门禁、候选版本验证、跨版本适配和支持版本提升。不用于无 DSH 耦合的普通依赖升级。"
+        },
+        {
+          "name": "rex",
+          "description": "Use the rex CLI to manage Rex sessions, open tabs, arrange panes, run commands, inspect terminal output, and control connected Rex apps."
+        },
+        {
+          "name": "run-workflow",
+          "description": "How to write and run a dynamic workflow script with the `run_workflow` tool: a Python script that orchestrates many agents with `agent`, `parallel`, `pipeline`, and `phase`. Use when a task splits into many independent or staged pieces of agent work (fan out over files, modules, bugs, or review angles, then aggregate), or when the user asks for a workflow. Don't use for a single delegated task (use a subagent) or for legacy workflow files (see migrate-workflows)."
+        },
+        {
+          "name": "swarm",
+          "description": "(Preview & Quota Heavy) Run a swarm: several agents working in parallel on one task, each in its own conversation, collaborating through a shared message board. Use when the work splits into pieces that can be done at the same time, or when a second pair of eyes should check the first pair's work."
+        }
+      ]
+    }
+  },
+  {
+    "seq": 6,
+    "event": {
+      "type": "usage.reported",
+      "usage": {
+        "contextUsed": 0,
+        "contextSize": 1048576
+      },
+      "turnId": "turn-3"
+    }
+  },
+  {
+    "seq": 7,
+    "event": {
+      "type": "message.delta",
+      "role": "assistant",
+      "content": {
+        "type": "text",
+        "text": "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 78h14m36s.\n"
+      },
+      "turnId": "turn-3"
+    }
+  },
+  {
+    "seq": 8,
+    "event": {
+      "type": "turn.ended",
+      "turnId": "turn-3",
+      "outcome": {
+        "kind": "completed"
+      }
+    }
+  },
+  {
+    "seq": 9,
+    "event": {
+      "type": "session.state",
+      "state": "idle"
+    }
+  },
+  {
+    "seq": 10,
+    "event": {
+      "type": "session.state",
+      "state": "closing"
+    }
+  },
+  {
+    "seq": 11,
+    "event": {
+      "type": "session.state",
+      "state": "closed"
+    }
+  }
+]

@@ -16,4 +16,11 @@
 
 ### Added
 
-- 仓库初始化：通用 out-of-tree DSH 插件脚手架。包含 bundle 骨架（`dsh-plugin-scaffold-compat` 启动门禁、`dsh-plugin-scaffold-service` 宿主服务行、`dsh-plugin-scaffold-client` 裸包名 client 图锚点）、host/client 分半构建（tsdown + tsc 声明）、DSH 兼容性代码契约（精确版本 allowlist `0.2.1-rc.2`、混装/缺包/不支持三态判定、`warn` 升级车道）、组合冒烟与打包门禁、CI / release / upgrade / diag 工作流、lefthook 本地提交钩子、双语 README / CHANGELOG，以及 docs 文档体系与从脚手架派生新插件的重命名清单。
+- **DSH External Agent Runtime（`dsh-ear`）首个版本**：把 Codex、Claude Code、Devin、OpenCode 等外部智能体宿主经 ACP 接入 DeepSeek Harness（DSH）的运行时框架与可发布插件包。
+  - **Runtime Core**（`@dsh-ear/core`）：协议无关的会话生命周期、输入调度、取消/恢复与工具授权（`@dsh-ear/contracts` 公共类型、`@dsh-ear/testing` 测试替身）。
+  - **Generic ACP Adapter**（`@dsh-ear/adapter-acp`）：ACP v1 传输、会话/配置/权限投影。
+  - **DSH Integration Adapter**（`@dsh-ear/adapter-dsh`）：外部会话作为原生 agent 发布、fail-closed `agent/created` veto、未注册 preset 哨兵（插件缺席窗口的第二道防线）、审批桥（映射到原生 ApprovalPanel，仅 allow-once/reject-once）、`externalAgentRuntime` 会话投影。
+  - **MCP 工具桥**（`@dsh-ear/tool-bridge-mcp`）：会话级端点——回环 Streamable HTTP + stdio 代理，Bearer 认证。
+  - **可发布包 `dsh-ear`**（`packages/plugin`）：兼容性门禁（`externalAgentRuntimeCompat`）、宿主服务行（`ctx.externalAgentRuntime`）、浏览器 client 图锚点（原生 UI 复用：会话节点渲染、徽标/配置弹窗/审批入口）、原生 Remote namespace `externalAgentRuntime`。
+  - **工程与验证**：精确版本 allowlist（当前 `0.2.2-rc.5`）、`unsupported`/`mixed`/`incomplete` 判定、`DSH_EAR_COMPAT=warn` 升级车道、协议回放与真实 Agent 验证（Devin / OpenCode / Antigravity fixture 级 VERIFIED）、真实 Host 集成车道、Playwright 浏览器 E2E、打包产物冒烟、架构边界门禁与覆盖率基线。
+- 仓库由通用脚手架演进而来：发布包名 `dsh-ear`、仓库 `github.com/cherrchen/dsh-ear`、环境变量 `DSH_EAR_COMPAT`；记录命名空间 `plugin:dsh-ear/*`。

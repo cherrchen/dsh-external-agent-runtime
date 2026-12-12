@@ -1,0 +1,479 @@
+/**
+ * Unit tests for `DshIntegrationService`: startup wiring (inbox projection,
+ * creation veto, eager lazy re-registration of active dsh bindings), the
+ * create/resume/getBinding/closeSession delegates, per-binding failure
+ * isolation, and ordered teardown.
+ */
+
+import { describe, expect, it } from 'vitest'
+import { brandId, RuntimeError } from '@dsh-ear/contracts'
+import type {
+  AgentDefinitionId,
+  ExternalAgentRuntimeApi,
+  RuntimeBinding,
+  RuntimeSessionId,
+} from '@dsh-ear/contracts'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import {
+  createFakeCordisContext,
+  createFakeLifecycleEnv,
+  createFakePersistenceHandle,
+  flush,
+} from '../support/fakes.ts'
+import { DshIntegrationService } from '../../src/service.ts'
+import { inboxProjectionDefinition } from '../../src/agent/inbox.ts'
+import { externalAgentRuntimeProjectionDefinition } from '../../src/projection/external-runtime.ts'
+import type { OpenedBindingStore } from '../../src/persistence/binding-store.ts'
+
+function binding(
+  sessionId: string,
+  options: { host?: string; status?: RuntimeBinding['status'] } = {},
+): RuntimeBinding {
+  return {
+    sessionId: brandId<RuntimeSessionId>(sessionId),
+    runtimeId: brandId('acp'),
+    agentDefinitionId: brandId<AgentDefinitionId>('def-1'),
+    cwd: '/work',
+    resumeStrategy: 'resume',
+    ...(options.host === undefined ? {} : { host: { kind: options.host, ref: sessionId } }),
+    status: options.status ?? 'active',
+    createdAt: 1,
+    updatedAt: 1,
+    revision: 0,
+  } as RuntimeBinding
+}
+
+function harness(options: { bindings?: RuntimeBinding[]; ownStore?: boolean } = {}) {
+  const env = createFakeLifecycleEnv()
+  const host = createFakeCordisContext()
+  // The service resolves host services as context properties; provide them
+  // so both the property read and the service registry see the same fakes.
+  host.ctx.provide('sessions', env.sessions)
+  host.ctx.provide('agents', env.agents)
+  host.ctx.provide('sessionPersistence', env.persistence)
+  host.ctx.provide('sessionProjections', {
+    registered: [] as unknown[],
+    handles: [] as { dispose(): Promise<void> }[],
+    async register(definition: unknown) {
+      this.registered.push(definition)
+      const handle = {
+        stateOf: (session: unknown) => (session as { inboxState: unknown }).inboxState,
+        // The real 'inbox' projection state is exactly what the session's
+        // appended `agent/inbox/spliced` events fold to — which the fake
+        // session already maintains on `session.inboxState`.
+        readerFor: (session: unknown) => () => (session as { inboxState: unknown }).inboxState,
+        async dispose() {},
+      }
+      this.handles.push(handle)
+      return handle
+    },
+  })
+  for (const record of options.bindings ?? []) {
+    env.bindings.records.set(String(record.sessionId), record)
+  }
+  const opened: OpenedBindingStore = {
+    store: env.bindings.store,
+    close: () => env.bindings.close(),
+  }
+  let domainClosed = 0
+  if (options.ownStore === true) {
+    // No shared store: the service must open (and own) the domain itself.
+    // The fake domain table reads the same record map the runtime fake
+    // writes, mirroring the production single-store sharing.
+    const records = env.bindings.records
+    const domain = {
+      name: 'fake-domain',
+      table: () => ({
+        get: (key: string) => records.get(key),
+        entries: () => records.entries(),
+        put: async (key: string, value: RuntimeBinding) => {
+          records.set(key, value)
+        },
+      }),
+      close: async () => {
+        domainClosed += 1
+      },
+    }
+    host.ctx.provide('storageDomain', { open: async () => domain })
+  }
+  const service = new DshIntegrationService(host.ctx, {
+    runtime: env.runtime.api as unknown as ExternalAgentRuntimeApi,
+    ...(options.ownStore === true ? {} : { bindings: opened }),
+  })
+  return { env, host, service, opened, domainClosed: () => domainClosed }
+}
+
+describe('DshIntegrationService startup', () => {
+  it('registers the inbox projection, installs the veto and re-registers active dsh bindings', async () => {
+    const { env, host, service } = harness({
+      bindings: [
+        binding('external-a', { host: 'dsh' }),
+        binding('external-b', { host: 'dsh' }),
+        binding('external-closed', { host: 'dsh', status: 'closed' }),
+        binding('external-other', { host: 'cli' }),
+      ],
+    })
+    await flush(8)
+
+    const projections = (host.ctx as unknown as { sessionProjections: { registered: unknown[] } })
+      .sessionProjections
+    expect(projections.registered).toHaveLength(2)
+    expect(projections.registered[0]).toBe(inboxProjectionDefinition)
+    expect(projections.registered[1]).toBe(externalAgentRuntimeProjectionDefinition)
+    expect(host.listeners.get('agent/created')).toHaveLength(1)
+
+    // Only the two active dsh-hosted bindings resume — lazily, through the
+    // runtime resume path with attach:'lazy'.
+    expect(env.runtime.resumed).toHaveLength(2)
+    expect(env.runtime.resumed.map((call) => String(call.id)).sort()).toEqual(['external-a', 'external-b'])
+    for (const call of env.runtime.resumed) {
+      expect(call.options).toEqual({ attach: 'lazy' })
+    }
+    expect(env.agents.announced).toHaveLength(2)
+    expect(env.agents.announced.every((entry) => entry.source === 'resume')).toBe(true)
+    expect(service.liveAgents().size).toBe(2)
+  })
+
+  it('isolates a failing binding: others still register and the failure is logged', async () => {
+    const { env, host, service } = harness({
+      bindings: [binding('external-bad', { host: 'dsh' }), binding('external-good', { host: 'dsh' })],
+    })
+    const originalOpen = env.persistence.open.bind(env.persistence)
+    env.persistence.open = async (id: unknown, access: unknown) => {
+      if (String(id) === 'external-bad') throw new Error('persistence gone')
+      return originalOpen(id, access)
+    }
+    await flush(8)
+
+    expect(service.liveAgents().size).toBe(1)
+    expect(service.liveAgents().has(SessionId('external-good'))).toBe(true)
+    const warnings = host.logger.calls.filter((call) => call.level === 'warn')
+    expect(warnings.some((call) => call.message.includes('external-bad'))).toBe(true)
+  })
+
+  it('rejects service calls before the startup effect settles', async () => {
+    const { service } = harness()
+    // start() suspends on the projection registration; before it completes
+    // the service is not started.
+    await expect(
+      service.createSession({ agentId: brandId<AgentDefinitionId>('def-1'), cwd: '/w' }),
+    ).rejects.toThrow(/not started/)
+    await flush(8)
+  })
+
+  it('opens and owns the binding store when the composition root provides none', async () => {
+    const { env, host, service, domainClosed } = harness({ ownStore: true })
+    await flush(8)
+    await expect(service.listBindings()).resolves.toEqual([])
+    // The service still drives sessions through the shared runtime api.
+    const live = await service.createSession({
+      agentId: brandId<AgentDefinitionId>('def-1'),
+      cwd: '/work',
+    })
+    expect(env.runtime.created).toHaveLength(1)
+    expect(service.liveAgents().has(live.session.id)).toBe(true)
+    const cleanup = host.effects.at(-1)
+    await cleanup?.()
+    // Own store: teardown closes the domain it opened (unlike a provided one).
+    expect(domainClosed()).toBe(1)
+    expect(env.bindings.closed).toBe(0)
+  })
+})
+
+describe('DshIntegrationService delegates', () => {
+  it('exposes the composed runtime api', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    expect(service.runtime).toBe(env.runtime.api)
+  })
+
+  it('createSession publishes the agent and tracks it live', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({
+      agentId: brandId<AgentDefinitionId>('def-1'),
+      cwd: '/work',
+    })
+    expect(String(live.session.id)).toMatch(/^external-/)
+    expect(env.runtime.created).toHaveLength(1)
+    expect(service.liveAgents().has(live.session.id)).toBe(true)
+    expect(service.liveAgents().get(live.session.id)).toBe(live)
+  })
+
+  it('resumeSession returns the live agent when already registered', async () => {
+    const { env, service } = harness({ bindings: [binding('external-r', { host: 'dsh' })] })
+    await flush(8)
+    const resumed = await service.resumeSession(SessionId('external-r'))
+    const again = await service.resumeSession(SessionId('external-r'))
+    expect(again).toBe(resumed)
+    // Only the startup pass resumed it — the explicit call hit the cache.
+    expect(env.runtime.resumed).toHaveLength(1)
+  })
+
+  it('resumeSession resumes a binding the startup pass skipped', async () => {
+    // A `cli`-hosted binding is not re-registered eagerly, so the first
+    // explicit resume goes through the full lazy transaction.
+    const { env, service } = harness({ bindings: [binding('external-cli', { host: 'cli' })] })
+    await flush(8)
+    expect(env.runtime.resumed).toHaveLength(0)
+    const live = await service.resumeSession(SessionId('external-cli'))
+    expect(String(live.session.id)).toBe('external-cli')
+    expect(service.liveAgents().get(SessionId('external-cli'))).toBe(live)
+    expect(env.runtime.resumed).toEqual([{ id: 'external-cli', options: { attach: 'lazy' } }])
+  })
+
+  it('getBinding and listBindings read the shared store', async () => {
+    const { service } = harness({ bindings: [binding('external-q', { host: 'dsh' })] })
+    await flush(8)
+    const one = await service.getBinding(SessionId('external-q'))
+    expect(one?.sessionId).toBe('external-q')
+    expect(await service.getBinding(SessionId('external-none'))).toBeUndefined()
+    expect(await service.listBindings()).toHaveLength(1)
+  })
+
+  it('closeSession closes the runtime handle and disposes the live agent', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    const live = await service.createSession({
+      agentId: brandId<AgentDefinitionId>('def-1'),
+      cwd: '/work',
+    })
+    await service.closeSession(live.session.id)
+    expect(env.runtimeHandle.closed).toBe(1)
+    expect(env.runtimeHandle.detached).toBe(1)
+    expect(service.liveAgents().has(live.session.id)).toBe(false)
+  })
+
+  it('closeSession on a cold active binding resumes lazily and closes the handle', async () => {
+    // No `host` link: the startup pass does not re-register it, so the agent
+    // stays cold and the runtime holds no session for it either.
+    const { env, service } = harness({ bindings: [binding('external-cold')] })
+    await flush(8)
+    await service.closeSession(SessionId('external-cold'))
+    // Lazy resume: no connection is opened (the fake handle never attaches);
+    // the handle close persists binding → closed, mirroring core.
+    expect(env.runtime.resumed).toEqual([{ id: 'external-cold', options: { attach: 'lazy' } }])
+    expect(env.runtime.resumedHandles.at(-1)?.closed).toBe(1)
+    expect(env.bindings.records.get('external-cold')?.status).toBe('closed')
+  })
+
+  it('closeSession on a runtime-held session without a live agent closes the handle', async () => {
+    const { env, service } = harness()
+    await flush(8)
+    env.runtime.api.getSession = () => env.runtimeHandle
+    await service.closeSession(SessionId('external-orphan'))
+    expect(env.runtimeHandle.closed).toBe(1)
+    expect(env.runtime.resumed).toHaveLength(0)
+  })
+
+  it('closeSession rejects unknown ids with NOT_FOUND', async () => {
+    const { service } = harness()
+    await flush(8)
+    await expect(service.closeSession(SessionId('external-none'))).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    })
+  })
+
+  it('closeSession on an already-closed binding is a no-op', async () => {
+    const { env, service } = harness({ bindings: [binding('external-done', { status: 'closed' })] })
+    await flush(8)
+    await service.closeSession(SessionId('external-done'))
+    expect(env.runtime.resumed).toHaveLength(0)
+    expect(env.runtimeHandle.closed).toBe(0)
+  })
+
+  it('closeSession marks an unrecoverable binding closed without resuming', async () => {
+    const { env, service } = harness({
+      bindings: [binding('external-dead', { status: 'unrecoverable' })],
+    })
+    await flush(8)
+    await service.closeSession(SessionId('external-dead'))
+    // resumeSession would throw RESUME_UNAVAILABLE; the direct store write
+    // still lands the explicit close.
+    expect(env.runtime.resumed).toHaveLength(0)
+    expect(env.bindings.records.get('external-dead')?.status).toBe('closed')
+  })
+
+  it('closeSession falls back to a direct binding close when lazy resume is impossible', async () => {
+    const { env, service } = harness({ bindings: [binding('external-nodef')] })
+    await flush(8)
+    env.runtime.api.resumeSession = async () => {
+      throw new RuntimeError('NOT_FOUND', 'agent definition no longer exists')
+    }
+    await service.closeSession(SessionId('external-nodef'))
+    expect(env.bindings.records.get('external-nodef')?.status).toBe('closed')
+  })
+
+  it('closeSession rethrows resume failures that are not recoverable-close codes', async () => {
+    const { env, service } = harness({ bindings: [binding('external-boom')] })
+    await flush(8)
+    env.runtime.api.resumeSession = async () => {
+      throw new RuntimeError('CONFLICT', 'binding store wedged')
+    }
+    await expect(service.closeSession(SessionId('external-boom'))).rejects.toMatchObject({
+      code: 'CONFLICT',
+    })
+    // The binding stays active — the failure was not a missing-resource case.
+    expect(env.bindings.records.get('external-boom')?.status).toBe('active')
+  })
+})
+
+describe('DshIntegrationService workspace attach', () => {
+  function workspaceRegistry(
+    host: ReturnType<typeof createFakeCordisContext>,
+    resolve: (path: string) => Promise<{ attachSession(id: unknown): Promise<void> } | undefined>,
+  ) {
+    const resolved: string[] = []
+    host.ctx.provide('workspaceRegistry', {
+      resolveByPath: async (path: string) => {
+        resolved.push(path)
+        return resolve(path)
+      },
+    })
+    return { resolved }
+  }
+
+  it('attaches a created session to the workspace owning its cwd', async () => {
+    const { host, service } = harness()
+    await flush(8)
+    const attached: string[] = []
+    const { resolved } = workspaceRegistry(host, async (path) =>
+      path === '/work'
+        ? {
+            attachSession: async (id: unknown) => {
+              attached.push(String(id))
+            },
+          }
+        : undefined,
+    )
+    const live = await service.createSession({
+      agentId: brandId<AgentDefinitionId>('def-1'),
+      cwd: '/work',
+    })
+    expect(resolved).toEqual(['/work'])
+    expect(attached).toEqual([String(live.session.id)])
+    expect(service.liveAgents().has(live.session.id)).toBe(true)
+  })
+
+  it('leaves a resumed session ungrouped when no workspace owns the cwd', async () => {
+    const { env, host, service } = harness({ bindings: [binding('external-nowhere', { host: 'dsh' })] })
+    const { resolved } = workspaceRegistry(host, async () => undefined)
+    env.persistence.nextHandle = createFakePersistenceHandle({
+      id: 'external-nowhere',
+      header: { cwd: '/nowhere' },
+    })
+    await flush(8)
+    expect(resolved).toEqual(['/nowhere'])
+    expect(service.liveAgents().has(SessionId('external-nowhere'))).toBe(true)
+  })
+
+  it('skips resolution entirely when no workspace registry is mounted', async () => {
+    const { service } = harness()
+    await flush(8)
+    // Every other delegate test runs without the service; creation must not care.
+    const live = await service.createSession({
+      agentId: brandId<AgentDefinitionId>('def-1'),
+      cwd: '/work',
+    })
+    expect(service.liveAgents().has(live.session.id)).toBe(true)
+  })
+
+  it('warns and still publishes when the workspace attach fails', async () => {
+    const { env, host, service } = harness({ bindings: [binding('external-attach-fail', { host: 'dsh' })] })
+    workspaceRegistry(host, async () => ({
+      attachSession: async () => {
+        throw new Error('attach boom')
+      },
+    }))
+    env.persistence.nextHandle = createFakePersistenceHandle({
+      id: 'external-attach-fail',
+      header: { cwd: '/work' },
+    })
+    await flush(8)
+    expect(service.liveAgents().has(SessionId('external-attach-fail'))).toBe(true)
+    const warnings = host.logger.calls.filter((call) => call.level === 'warn')
+    expect(warnings.some((call) => call.message.includes('workspace attach failed'))).toBe(true)
+  })
+
+  it('re-runs the attach on resume so pre-existing sessions heal', async () => {
+    const { env, host, service } = harness({ bindings: [binding('external-ws', { host: 'dsh' })] })
+    const attached: string[] = []
+    workspaceRegistry(host, async () => ({
+      attachSession: async (id: unknown) => {
+        attached.push(String(id))
+      },
+    }))
+    // The persisted header carries the cwd the session was created with.
+    env.persistence.nextHandle = createFakePersistenceHandle({
+      id: 'external-ws',
+      header: { cwd: '/work' },
+    })
+    await flush(8)
+    expect(attached).toEqual(['external-ws'])
+    expect(service.liveAgents().has(SessionId('external-ws'))).toBe(true)
+  })
+
+  it('attaches on resume even while the persisted session is still blank', async () => {
+    const { env, host, service } = harness({ bindings: [binding('external-blank-ws', { host: 'dsh' })] })
+    const attached: string[] = []
+    const { resolved } = workspaceRegistry(host, async () => ({
+      attachSession: async (id: unknown) => {
+        attached.push(String(id))
+      },
+    }))
+    env.persistence.nextHandle = createFakePersistenceHandle({
+      id: 'external-blank-ws',
+      header: { cwd: '/work' },
+    })
+    await flush(8)
+    expect(resolved).toEqual(['/work'])
+    expect(attached).toEqual(['external-blank-ws'])
+    expect(service.liveAgents().has(SessionId('external-blank-ws'))).toBe(true)
+  })
+})
+
+describe('DshIntegrationService teardown', () => {
+  it('disposes live agents, the veto, the projection and leaves a provided store open', async () => {
+    const { env, host, service } = harness({ bindings: [binding('external-t', { host: 'dsh' })] })
+    await flush(8)
+    const live = await service.createSession({
+      agentId: brandId<AgentDefinitionId>('def-1'),
+      cwd: '/work',
+    })
+    expect(service.liveAgents().size).toBe(2) // resumed + created
+
+    const cleanup = host.effects.at(-1)
+    expect(cleanup).toBeDefined()
+    await cleanup?.()
+
+    const detached =
+      env.runtimeHandle.detached +
+      env.runtime.resumedHandles.reduce((total, handle) => total + handle.detached, 0)
+    expect(detached).toBe(2)
+    expect(host.listeners.get('agent/created') ?? []).toHaveLength(0)
+    // The store was provided by the composition root: the service must not
+    // close what it does not own.
+    expect(env.bindings.closed).toBe(0)
+    void live
+  })
+
+  it('logs and continues teardown when a live agent fails to dispose', async () => {
+    const { host, service } = harness()
+    await flush(8)
+    const live = await service.createSession({
+      agentId: brandId<AgentDefinitionId>('def-1'),
+      cwd: '/work',
+    })
+    const entry = service.liveAgents().get(live.session.id)
+    expect(entry).toBeDefined()
+    entry!.dispose = async () => {
+      throw new Error('dispose boom')
+    }
+    const cleanup = host.effects.at(-1)
+    await cleanup?.()
+    const warnings = host.logger.calls.filter((call) => call.level === 'warn')
+    expect(warnings.some((call) => call.message.includes('dispose failed'))).toBe(true)
+    // Teardown still ran to completion: projections disposed, veto removed.
+    expect(host.listeners.get('agent/created') ?? []).toHaveLength(0)
+  })
+})

@@ -148,9 +148,15 @@ vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 .vite/
 
-# Plugin build output (produced by `pnpm build`, shipped via package.json `files`).
-# Root-anchored: `scripts/lib/` is source and must stay tracked.
+# Package build output (produced by `pnpm build`, shipped via package.json `files`).
+# Root-anchored per package: `packages/*/scripts/lib/` and `scripts/lib/` are
+# source and must stay tracked.
+/packages/*/lib/
 /lib/
+
+# Synced at build time by packages/plugin/scripts/sync-mcp-proxy.mjs — the
+# single source lives in packages/tool-bridge-mcp/bin/.
+/packages/plugin/bin/
 
 # Local smoke scratch directories (overridable via DSH_SMOKE_HOME)
 .dsh-smoke/
@@ -161,3 +167,10 @@ vite.config.ts.timestamp-*
 # Coding-agent session-local state and local tool configuration
 .commandcode/
 .devin/
+artifacts/
+
+# Playwright (outputDir is pinned under artifacts/, these cover stray defaults)
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/

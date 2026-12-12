@@ -1,0 +1,194 @@
+/**
+ * Browser half of the plugin.
+ *
+ * Three contribution families, all through public seams:
+ *
+ * - **Chat nodes** — {@link EXTERNAL_NODE_DEFINITIONS} fold this plugin's
+ *   ignorable session records into conversation nodes; each kind renders
+ *   through the keyed `conversation.chat.node` slot with its own view.
+ *   History replay and live updates share the same definitions, so a
+ *   reconnected client rebuilds the identical timeline with no custom cache.
+ * - **Slot surfaces** — the "New external session" entries, the header
+ *   badge + runtime config modal, and the composer dock notice. Every
+ *   entry injects the same registrant
+ *   face: the typed Remote client, the workspace navigation capability
+ *   (soft — absent compositions degrade to an honest notice), and the
+ *   Session Controller for default-cwd resolution.
+ * - **Locale** — one `external-agent` namespace (zh canonical, en mirror)
+ *   registered for the lifetime of the plugin fiber.
+ *
+ * The native model picker is deliberately untouched: it stays visible for
+ * external sessions (no hide seam exists) but cannot select — the runtime
+ * owns config authority, surfaced through the badge modal instead. (The
+ * `conversation.input.model.options` menu child was tried and removed:
+ * `ModelSelect` opens straight into its `model` pane whenever the session
+ * has no current native choice — always true for external sessions — and
+ * offers no path back to the root pane that renders this slot.)
+ *
+ * @module dsh-ear/client
+ */
+
+import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
+import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
+// Type-only: the CLIENT faces that publish ctx.slots / ctx.locale /
+// ctx.connection / ctx.sessions / ctx.uiConversation on the browser context,
+// plus the SlotMap merges (chat node keys, session header, composer dock,
+// hero options, sidebar footer) the surface props rely on.
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type {} from '@deepseek-ai/dsh-client-connection/client'
+import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
+
+import { EXTERNAL_NODE_DEFINITIONS } from './nodes.ts'
+import { en, zh } from './locales.ts'
+import { createExternalAgentClient } from './rpc.ts'
+import type { ExternalAgentInjected } from './surfaces.tsx'
+import {
+  ExternalMessageView,
+  ExternalNoticeView,
+  ExternalPlanView,
+  ExternalReasoningView,
+  ExternalToolView,
+} from './views.tsx'
+import {
+  ExternalRuntimeDock,
+  ExternalSessionBadge,
+  HeroExternalSessionEntry,
+  SidebarExternalSessionEntry,
+} from './surfaces.tsx'
+
+export { CHANNEL } from '../contract.ts'
+
+/** Locale namespace owned by this plugin's dictionaries and slot copy. */
+const NS = 'external-agent'
+
+/**
+ * The client-side services the browser half consumes: `slots` for every
+ * contribution, `locale` for its copy, `connection` for the `/api` channel
+ * to the host half, `sessions` for Session state and default-cwd resolution,
+ * and `uiConversation` for the node-definition registry. `uiWorkspace` is
+ * deliberately NOT injected — it is read through `ctx.get` so compositions
+ * without the workspace UI still mount the chat nodes and degrade the
+ * create dialog to an honest notice.
+ */
+export const inject = ['slots', 'locale', 'connection', 'sessions', 'uiConversation']
+
+/**
+ * Register the browser half's contributions.
+ * @param ctx - the client context.
+ */
+export function apply(ctx: ClientContext): void {
+  const connection = ctx.get('connection') as ConnectionHandle
+  const sessions = ctx.sessions as ISessions
+  const workspace = ctx.get('uiWorkspace') as UiWorkspace | undefined
+  const client = createExternalAgentClient(connection.rpc)
+  const face: ExternalAgentInjected = { client, workspace, sessions }
+
+  /* Locale dictionaries for the plugin's lifetime. */
+  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'external-agent: dictionaries')
+
+  /* Conversation node definitions — the fold that turns this plugin's
+   * session records into chat nodes. Each registration's disposer is owned
+   * by this fiber, so unloading the plugin removes every definition. */
+  for (const definition of EXTERNAL_NODE_DEFINITIONS) {
+    ctx.effect(
+      () => ctx.uiConversation.events.register(definition),
+      `external-agent: node ${definition.kind}`,
+    )
+  }
+
+  /* Chat renderers — one keyed `conversation.chat.node` entry per kind the
+   * definitions emit. `slots.inject` waits for the slot declaration, so the
+   * contribution appears exactly when the chat surface exists. */
+  ctx.slots.inject('conversation.chat.node', () =>
+    ctx.slots.register(
+      { name: 'conversation.chat.node', key: 'external-message', locale: NS },
+      ExternalMessageView,
+    ),
+  )
+  ctx.slots.inject('conversation.chat.node', () =>
+    ctx.slots.register(
+      { name: 'conversation.chat.node', key: 'external-reasoning', locale: NS },
+      ExternalReasoningView,
+    ),
+  )
+  ctx.slots.inject('conversation.chat.node', () =>
+    ctx.slots.register(
+      { name: 'conversation.chat.node', key: 'external-tool', locale: NS },
+      ExternalToolView,
+    ),
+  )
+  ctx.slots.inject('conversation.chat.node', () =>
+    ctx.slots.register(
+      { name: 'conversation.chat.node', key: 'external-plan', locale: NS },
+      ExternalPlanView,
+    ),
+  )
+  ctx.slots.inject('conversation.chat.node', () =>
+    ctx.slots.register(
+      { name: 'conversation.chat.node', key: 'external-notice', locale: NS },
+      ExternalNoticeView,
+    ),
+  )
+
+  /* Session-header badge + runtime config modal (session scope). */
+  ctx.slots.inject('conversation.session.header.actions', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.session.header.actions',
+        id: 'external-agent',
+        order: 30,
+        locale: NS,
+        inject: () => face,
+      },
+      ExternalSessionBadge,
+    ),
+  )
+
+  /* Composer dock notice: the native model picker does not apply. */
+  ctx.slots.inject('conversation.input.dock', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.input.dock',
+        id: 'external-agent',
+        order: 20,
+        locale: NS,
+        inject: () => face,
+      },
+      ExternalRuntimeDock,
+    ),
+  )
+
+  /* "New external session" entries (session hero + sidebar foot). */
+  ctx.slots.inject('conversation.hero.options', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.hero.options',
+        id: 'external-agent',
+        order: 30,
+        locale: NS,
+        inject: () => face,
+      },
+      HeroExternalSessionEntry,
+    ),
+  )
+  ctx.slots.inject('sidebar.footer.action', () =>
+    ctx.slots.register(
+      {
+        name: 'sidebar.footer.action',
+        id: 'external-agent',
+        order: 30,
+        locale: NS,
+        inject: () => face,
+      },
+      SidebarExternalSessionEntry,
+    ),
+  )
+}

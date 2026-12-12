@@ -25,7 +25,7 @@ The core test:
 ## Current State
 
 - [doc-system-boundaries.md](./doc-system-boundaries.md) — documentation system boundaries & Single Source of Truth: the distinct ownership and update lifecycle of Roadmap, Plan, ADR, and CHANGELOG.
-- [dsh-compat-contract.md](./dsh-compat-contract.md) — the DSH compatibility contract: the allowlist's single source of truth, how the `dshPluginScaffoldCompat` gate affects tests, the `src/compat/` adapter-layer rules, the upgrade lane, and the quiet pitfalls.
+- [dsh-compat-contract.md](./dsh-compat-contract.md) — the DSH compatibility contract: the allowlist's single source of truth, how the `externalAgentRuntimeCompat` gate affects tests, the `packages/plugin/src/compat/` adapter-layer rules, the upgrade lane, and the quiet pitfalls.
 
 ## What Does Not Belong Here
 

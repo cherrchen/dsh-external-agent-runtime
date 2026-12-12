@@ -28,6 +28,7 @@ The development environment, toolchain, and verification flow are settled; see:
 
 - [plugin-development-workflow.md](./plugin-development-workflow.md) — build, test, smoke, the runtime support matrix, upstream coupling, and the upgrade flow.
 - [release-workflow.md](./release-workflow.md) — the release flow: pre-release preparation (release-state documents and CHANGELOG), the version-bump script, tag conventions, npm publish, and GitHub Release.
+- [security-audit.md](./security-audit.md) — the M6 security audit (Chinese): threat model, trust boundaries, explicit non-goals, the regression-gate→test map, and residual risks.
 
 ## Established Tooling Facts
 

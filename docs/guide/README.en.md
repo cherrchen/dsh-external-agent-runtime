@@ -36,3 +36,12 @@ When running DSH from a source checkout, `dsh` is not on PATH — replace `dsh` 
 This repository is a template. The first step for a derived project is not writing features but completing the rename table in the README ("Turning it into your plugin") and adjusting the package lists in `src/compat/dsh-version.ts`. After that, implement `src/service.ts` and `src/client/index.ts`.
 
 Do not remove any of the three patch rows: the gate row keeps the plugin from starting on an unverified host, and the client anchor row lets the browser discover the `dsh.client` declaration.
+
+## Related guides
+
+External agent guides:
+
+- [Installation and configuration](./installation.md) (Chinese): `dsh plugin add` install, the version gate, `agents[]` config examples (unverified candidates marked), and post-install verification.
+- [Using external agents](./using-external-agents.md) (Chinese): creating external sessions, native approvals, runtime config options, limitations and troubleshooting.
+- [Tool contribution guide](./tool-contribution.md): how another cordis plugin offers tools to external agent sessions (register → attach → grant, invoked over MCP).
+- [Plugin developer guide](./plugin-developer.md) (Chinese): consuming `ctx.externalAgentRuntime` / `ctx.externalAgentDsh`, the Tool Contribution API, lifecycle and error-code conventions; runnable example at [`examples/tool-contributor/`](../../examples/tool-contributor/).

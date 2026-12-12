@@ -13,7 +13,8 @@ Examples:
   node scripts/bump-version.mjs prerelease --pre rc  # 0.2.0 -> 0.2.0-rc.1
   node scripts/bump-version.mjs patch --tag        # bump, then commit + tag v<version>`
 
-const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.[0-9a-zA-Z-]+)*))?$/
+const SEMVER =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.[0-9a-zA-Z-]+)*))?$/
 
 function runGit(args) {
   const result = spawnSync('git', args, { encoding: 'utf8' })
@@ -34,7 +35,8 @@ function parseArgs(argv) {
     if (arg === '--tag') options.tag = true
     else if (arg === '--pre') {
       const value = argv[++i]
-      if (value === undefined || value.startsWith('--')) throw new Error('--pre requires an identifier (e.g. --pre rc)\n\n' + USAGE)
+      if (value === undefined || value.startsWith('--'))
+        throw new Error('--pre requires an identifier (e.g. --pre rc)\n\n' + USAGE)
       options.pre = value
     } else if (arg.startsWith('--')) {
       throw new Error(`Unknown option: ${arg}\n\n${USAGE}`)
@@ -64,9 +66,14 @@ function nextVersion(current, bump, pre) {
     const match = current.match(SEMVER)
     if (match === null) throw new Error(`Current version ${current} is not valid semver`)
     let [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])]
-    if (bump === 'major') { major += 1; minor = 0; patch = 0 }
-    else if (bump === 'minor') { minor += 1; patch = 0 }
-    else patch += 1
+    if (bump === 'major') {
+      major += 1
+      minor = 0
+      patch = 0
+    } else if (bump === 'minor') {
+      minor += 1
+      patch = 0
+    } else patch += 1
     const suffix = pre !== undefined ? `-${pre}` : ''
     return `${major}.${minor}.${patch}${suffix}`
   }
@@ -78,15 +85,14 @@ function nextVersion(current, bump, pre) {
   return bump
 }
 
-const RELEASE_MANIFESTS = ['package.json']
+const RELEASE_MANIFESTS = ['packages/plugin/package.json']
 
 function rewriteVersion(newVersion) {
-  const manifestPath = new URL('../package.json', import.meta.url)
+  const manifestPath = new URL('../packages/plugin/package.json', import.meta.url)
   const text = readFileSync(manifestPath, 'utf8')
   const replaced = text.replace(/^(  "version": ")[^"]*(",?)$/m, `$1${newVersion}$2`)
   if (replaced === text) throw new Error('Could not find the "version" field in package.json')
   writeFileSync(manifestPath, replaced)
-
 }
 
 function commitAndTag(version) {
@@ -100,7 +106,10 @@ function commitAndTag(version) {
     return true
   })
   if (foreign.length > 0) {
-    throw new Error('Refusing to tag: the working tree has changes other than the release manifests:\n' + foreign.join('\n'))
+    throw new Error(
+      'Refusing to tag: the working tree has changes other than the release manifests:\n' +
+        foreign.join('\n'),
+    )
   }
   const tag = `v${version}`
   runGit(['add', ...RELEASE_MANIFESTS])
@@ -114,7 +123,9 @@ function main() {
   let bump, pre, tag
   try {
     ;({ bump, pre, tag } = parseArgs(process.argv.slice(2)))
-    const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+    const manifest = JSON.parse(
+      readFileSync(new URL('../packages/plugin/package.json', import.meta.url), 'utf8'),
+    )
     const updated = nextVersion(manifest.version, bump, pre)
     if (tag) {
       // Fail before touching the file if the tag is taken.
@@ -126,7 +137,10 @@ function main() {
     rewriteVersion(updated)
     console.log(`${manifest.version} -> ${updated}`)
     if (tag) commitAndTag(updated)
-    else console.log('package.json updated (not committed). Next: commit, then tag v' + updated + ' or rerun with --tag.')
+    else
+      console.log(
+        'package.json updated (not committed). Next: commit, then tag v' + updated + ' or rerun with --tag.',
+      )
   } catch (error) {
     console.error(String(error instanceof Error ? error.message : error))
     process.exitCode = 1

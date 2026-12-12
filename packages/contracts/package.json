@@ -1,0 +1,17 @@
+{
+  "name": "@dsh-ear/contracts",
+  "description": "Public, protocol-agnostic contracts of the DSH External Agent Runtime Framework: pure TypeScript types and values with zero runtime dependencies",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "license": "MIT"
+}

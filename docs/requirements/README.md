@@ -22,9 +22,10 @@
 
 ## 当前状态
 
-已定义第一份需求文档：
+已定义需求文档：
 
-- [dsh-plugin-scaffold.md](./dsh-plugin-scaffold.md) — DSH 插件脚手架开发需求（状态：初始化完成，`v0.0.0` 未发布）。
+- [product-definition.md](./product-definition.md) — DSH External Agent Runtime Framework 产品定义（当前需求真源）。
+- [dsh-plugin-scaffold.md](./dsh-plugin-scaffold.md) — 脚手架时代的开发需求（历史文档，已被产品定义取代）。
 
 ## 推荐命名
 

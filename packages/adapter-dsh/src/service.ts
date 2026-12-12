@@ -1,0 +1,297 @@
+/**
+ * `DshIntegrationService`: the cordis service that owns the DSH side of the
+ * integration — binding store, inbox projection, creation veto, live-agent
+ * registry, and eager lazy re-registration of active bindings at startup.
+ *
+ * Provided under the key `externalAgentDsh`; the runtime API itself is
+ * provided separately by the composition root as `externalAgentRuntime`.
+ */
+
+import type { Context } from '@deepseek-ai/cordis'
+import { Service } from '@deepseek-ai/cordis'
+import type { InboxState } from '@deepseek-ai/dsh-agent'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-session-persistence'
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
+import { RuntimeError } from '@dsh-ear/contracts'
+import type {
+  AgentDefinitionId,
+  ExternalAgentRuntimeApi,
+  ExternalAgentRuntimeProjection,
+  RuntimeBinding,
+  RuntimeSessionId,
+} from '@dsh-ear/contracts'
+import { openBindingStore } from './persistence/binding-store.ts'
+import type { OpenedBindingStore } from './persistence/binding-store.ts'
+import { inboxProjectionDefinition } from './agent/inbox.ts'
+import { externalAgentRuntimeProjectionDefinition } from './projection/external-runtime.ts'
+import type {} from './projection/map.ts'
+import { createExternalSession, resumeExternalSession } from './lifecycle/transactions.ts'
+import type { LifecycleDeps, LiveExternalAgent } from './lifecycle/transactions.ts'
+import { installCreationVeto } from './lifecycle/veto.ts'
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** The DSH-side integration service (this package). */
+    externalAgentDsh: DshIntegrationService
+  }
+}
+
+/** Construction config: the already-composed runtime service. */
+export interface DshIntegrationConfig {
+  readonly runtime: ExternalAgentRuntimeApi
+  /**
+   * Pre-opened binding store shared with the runtime service. The domain
+   * facility enforces single-open per name, so the composition root opens it
+   * once and hands the same handle to both consumers; when absent this
+   * service opens (and closes) its own.
+   */
+  readonly bindings?: OpenedBindingStore
+}
+
+/**
+ * Structural slice of `dsh-workspace`'s `WorkspaceRegistry`, reached through
+ * `ctx.get` because the workspace stack is an optional host mount (web
+ * profile) rather than a declared peer of this package.
+ */
+interface WorkspaceRegistryLike {
+  resolveByPath(path: string): Promise<{ attachSession(sessionId: SessionId): Promise<void> } | undefined>
+}
+
+export class DshIntegrationService extends Service {
+  static inject = [
+    'agents',
+    'sessions',
+    'sessionPersistence',
+    'sessionProjections',
+    'storageDomain',
+    'externalAgentRuntimeCompat',
+  ]
+
+  private readonly config: DshIntegrationConfig
+  private bindings: OpenedBindingStore | undefined
+  private ownsBindings = false
+  private inboxHandle: ProjectionHandle<InboxState> | undefined
+  private externalRuntimeHandle: ProjectionHandle<ExternalAgentRuntimeProjection> | undefined
+  private readonly live = new Map<SessionId, LiveExternalAgent>()
+  private readonly workspaceAttachAttempted = new Set<SessionId>()
+  private readonly disposers: (() => void | Promise<void>)[] = []
+  private started = false
+
+  constructor(ctx: Context, config: DshIntegrationConfig) {
+    super(ctx, 'externalAgentDsh')
+    this.config = config
+    ctx.effect(() => this.start(), 'externalAgentDsh.start()')
+  }
+
+  /** The composed runtime API (same object the composition root provides). */
+  get runtime(): ExternalAgentRuntimeApi {
+    return this.config.runtime
+  }
+
+  /** All currently live external agents, keyed by shared session id. */
+  liveAgents(): ReadonlyMap<SessionId, LiveExternalAgent> {
+    return this.live
+  }
+
+  private async start(): Promise<() => Promise<void>> {
+    const ctx = this.ctx
+    if (this.config.bindings !== undefined) {
+      this.bindings = this.config.bindings
+    } else {
+      this.bindings = await openBindingStore(ctx)
+      this.ownsBindings = true
+    }
+    this.inboxHandle = await ctx.sessionProjections.register(inboxProjectionDefinition)
+    this.externalRuntimeHandle = await ctx.sessionProjections.register(
+      externalAgentRuntimeProjectionDefinition,
+    )
+    this.disposers.push(installCreationVeto(ctx, this.bindings.store))
+    this.started = true
+    // Eager lazy re-registration: every active dsh-hosted binding gets its
+    // agent published now (runtime attach stays lazy until first input).
+    const bindings = await this.bindings.store.list()
+    const candidates = bindings.filter(
+      (binding) => binding.status === 'active' && binding.host?.kind === 'dsh',
+    )
+    await Promise.allSettled(
+      candidates.map(async (binding) => {
+        const sessionId = binding.sessionId as unknown as SessionId
+        try {
+          // resumeSession also re-runs the workspace attach, healing sessions
+          // created before a workspace owned their cwd.
+          await this.resumeSession(sessionId)
+        } catch (error: unknown) {
+          ctx.logger.warn(
+            `external agent "${sessionId}": cold re-registration failed ` +
+              `(session stays unregistered; the creation veto protects it): ${String(error)}`,
+          )
+        }
+      }),
+    )
+    return async () => {
+      for (const live of this.live.values()) {
+        await live.dispose().catch((error: unknown) => {
+          ctx.logger.warn(`external agent "${live.session.id}": dispose failed: ${String(error)}`)
+        })
+      }
+      this.live.clear()
+      for (const dispose of this.disposers.splice(0)) await dispose()
+      await this.inboxHandle?.dispose()
+      await this.externalRuntimeHandle?.dispose()
+      if (this.ownsBindings) await this.bindings?.close()
+    }
+  }
+
+  private lifecycleDeps(): LifecycleDeps {
+    const ctx = this.ctx
+    return {
+      hostCtx: ctx,
+      sessions: ctx.sessions,
+      agents: ctx.agents,
+      persistence: ctx.sessionPersistence,
+      bindings: this.bindings as OpenedBindingStore,
+      inboxHandle: this.inboxHandle as ProjectionHandle<InboxState>,
+      runtime: this.config.runtime,
+    }
+  }
+
+  /**
+   * Create and publish one external session. The returned handle is the live
+   * agent; the durable binding is owned by the runtime service.
+   */
+  async createSession(request: {
+    agentId: AgentDefinitionId
+    cwd: string
+    sessionId?: SessionId
+  }): Promise<LiveExternalAgent> {
+    this.assertStarted()
+    const live = await createExternalSession(this.lifecycleDeps(), {
+      agentId: request.agentId,
+      cwd: request.cwd,
+      ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
+    })
+    await this.attachToWorkspaceOnce(live.session)
+    this.live.set(live.session.id, live)
+    return live
+  }
+
+  /** Resume (or lazily re-attach) one persisted external session. */
+  async resumeSession(sessionId: SessionId): Promise<LiveExternalAgent> {
+    this.assertStarted()
+    const existing = this.live.get(sessionId)
+    if (existing !== undefined) return existing
+    const live = await resumeExternalSession(this.lifecycleDeps(), sessionId)
+    // Resume re-runs the attach so sessions created before this wiring (or
+    // while the workspace was registered later) heal their grouping.
+    await this.attachToWorkspaceOnce(live.session)
+    this.live.set(sessionId, live)
+    return live
+  }
+
+  /** One attach attempt per session; `attachSession` itself is idempotent. */
+  private async attachToWorkspaceOnce(session: Session): Promise<void> {
+    if (this.workspaceAttachAttempted.has(session.id)) return
+    this.workspaceAttachAttempted.add(session.id)
+    await this.attachToWorkspace(session.id, session.header.cwd)
+  }
+
+  /**
+   * Best-effort Workspace accounting mirroring the native `session.create`
+   * workspaceId branch: when the session cwd resolves to a registered
+   * Workspace's canonical path the session is attached to it, so grouping
+   * surfaces and the hero composer treat it like any workspace session.
+   * Hosts without a workspace registry and unmatched cwds leave the session
+   * ungrouped — the same outcome a native cwd-only `session.create` produces.
+   * Attach is idempotent, so failures here never fail the lifecycle call.
+   */
+  private async attachToWorkspace(sessionId: SessionId, cwd: string | undefined): Promise<void> {
+    if (cwd === undefined || cwd === '') return
+    const registry = this.ctx.get('workspaceRegistry') as WorkspaceRegistryLike | undefined
+    if (registry === undefined || typeof registry.resolveByPath !== 'function') return
+    try {
+      const workspace = await registry.resolveByPath(cwd)
+      if (workspace === undefined || typeof workspace.attachSession !== 'function') return
+      await workspace.attachSession(sessionId)
+    } catch (error) {
+      this.ctx.logger.warn(
+        `external session "${sessionId}": workspace attach failed (session stays ungrouped): ${String(error)}`,
+      )
+    }
+  }
+
+  /** The persisted binding for one session id, live or cold. */
+  async getBinding(sessionId: SessionId): Promise<RuntimeBinding | undefined> {
+    this.assertStarted()
+    return this.bindings?.store.get(sessionId as unknown as RuntimeSessionId)
+  }
+
+  /** All persisted bindings. */
+  async listBindings(): Promise<readonly RuntimeBinding[]> {
+    this.assertStarted()
+    return this.bindings?.store.list() ?? []
+  }
+
+  /**
+   * Explicitly close one external session (runtime close + teardown).
+   *
+   * A session with no live agent and no runtime handle is closed through a
+   * lazy resume: `attach: 'lazy'` never opens a connection, and `close()` on
+   * the detached handle only persists the closed binding — the harness is
+   * never spawned. When the binding cannot be resumed at all (agent
+   * definition or runtime gone, or `unrecoverable`) the binding is marked
+   * closed directly so an explicit close always lands.
+   */
+  async closeSession(sessionId: SessionId): Promise<void> {
+    this.assertStarted()
+    const bindings = this.bindings as OpenedBindingStore
+    const runtimeId = sessionId as unknown as RuntimeSessionId
+    const live = this.live.get(sessionId)
+    if (live !== undefined) {
+      await live.runtime.close()
+      this.live.delete(sessionId)
+      await live.dispose()
+      return
+    }
+    const handle = this.config.runtime.getSession(runtimeId)
+    if (handle !== undefined) {
+      await handle.close()
+      return
+    }
+    const binding = await bindings.store.get(runtimeId)
+    if (binding === undefined) {
+      throw new RuntimeError('NOT_FOUND', `no session or binding for ${sessionId}`, {
+        details: { sessionId },
+      })
+    }
+    if (binding.status === 'closed') return
+    if (binding.status === 'active') {
+      try {
+        const resumed = await this.config.runtime.resumeSession(runtimeId, { attach: 'lazy' })
+        await resumed.close()
+        return
+      } catch (error) {
+        if (
+          !(error instanceof RuntimeError) ||
+          (error.code !== 'NOT_FOUND' && error.code !== 'RESUME_UNAVAILABLE')
+        ) {
+          throw error
+        }
+        // The agent definition or runtime is gone — persist the close below.
+      }
+    }
+    const next: RuntimeBinding = {
+      ...binding,
+      status: 'closed',
+      updatedAt: Date.now(),
+      revision: binding.revision + 1,
+    }
+    await bindings.store.put(next, binding.revision)
+  }
+
+  private assertStarted(): void {
+    if (!this.started || this.bindings === undefined) {
+      throw new Error('externalAgentDsh integration is not started')
+    }
+  }
+}

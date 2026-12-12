@@ -19,10 +19,10 @@ docs/   = 项目的长期正式知识库
 
 ## 目录结构
 
-| 目录 | 用途 |
-| --- | --- |
-| [`note/`](./note/README.md) | Agent 长期沉淀的项目知识（正式文档，必须中英双语） |
-| [`templates/`](./templates/) | Coding Agent 使用的文档模板（plan、adr、design） |
+| 目录                         | 用途                                               |
+| ---------------------------- | -------------------------------------------------- |
+| [`note/`](./note/README.md)  | Agent 长期沉淀的项目知识（正式文档，必须中英双语） |
+| [`templates/`](./templates/) | Coding Agent 使用的文档模板（plan、adr、design）   |
 
 ## 使用规则
 

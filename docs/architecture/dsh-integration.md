@@ -1,0 +1,121 @@
+# DSH Integration（adapter-dsh）
+
+本文描述 `packages/adapter-dsh`（`@dsh-ear/adapter-dsh`）与 `packages/plugin` 组合根如何把 Runtime Core 的外部会话接入真实 DSH Host。设计决策见 [ADR-0004](../decisions/ADR-0004-dsh-integration-plugin-owned-external-agent.md)；上游 API 事实见 [DSH 集成 API 备忘](../reference/dsh-integration-api.md)；持久化记录策略见 [ADR-0007](../decisions/ADR-0007-event-projection-and-durable-records.md)。
+
+**状态**：M3–M5 已实现。M3 通过真实 Host 验证（`pnpm test:host`）；M5 增加审批桥、`externalAgentRuntime` 会话投影与浏览器客户端 UI，并由 Playwright E2E（`pnpm test:e2e`）在真实 `web` profile + Chromium 上验证完整交互。
+
+## 1. 定位与边界
+
+- `adapter-dsh` 实现 DSH 公开 `Agent` 合同的 `ExternalAgent`，内部委托 core `RuntimeSessionHandle`；不运行模型循环，绝不写 `step/*`、`assistant/*`、`tool/*`、`request/*`、`model/selection` 事件。
+- `adapter-dsh` 只依赖 `@dsh-ear/contracts` 与 `@dsh-ear/core`（架构规则）；`@agentclientprotocol/sdk` 只在 `adapter-acp`。`packages/plugin` 是唯一组合根：`service.ts` 的 `apply` 创建 `createRuntimeService({ runtimes: [createAcpRuntime()] })`、`openBindingStore`，然后 `ctx.plugin(DshIntegrationService)` 与 `ctx.plugin(ExternalAgentRuntimeRemoteService)`。`cordis.patch.yml` 三行不变（compat 门禁 → service → client 锚点）；service 行 `config.agents[]` 声明外部 Agent 定义（默认空）。
+- `DshIntegrationService`（service key `externalAgentDsh`）inject `agents` / `sessions` / `sessionPersistence` / `sessionProjections` / `storageDomain` / `externalAgentRuntimeCompat`；Remote namespace `externalAgentRuntime`（service `externalAgentRuntimeRemote`）inject compat + `externalAgentDsh`。
+
+## 2. 创建事务（插件自有，ADR-0004 决策 2）
+
+实现于 `lifecycle/transactions.ts`，全部使用包入口公开 API：
+
+**create**（`createExternalSession`）：
+
+1. `runtime.createSession({ agentId, cwd, sessionId: 'external-<uuid>', host: { kind: 'dsh', ref } })`——先建 runtime 会话，此时无 DSH 副作用；create 默认 eager attach，即 ACP 进程在此启动；
+2. `sessions.prepare(id, { meta: { cwd, agentPreset: EXTERNAL_SESSION_AGENT_PRESET } })`——`agentPreset` 写入**刻意未注册的哨兵 id**（`dsh-ear/external`，见 §5）；
+3. `sessionPersistence.create(header)` 取写句柄；
+4. `initialize`：构造 `ExternalAgent`（订阅 runtime 事件、建 agent 作用域与 inbox）→ `sessions.enter` → `sessions.announce` → `agents.enter` → `agents.announce(agent, 'startup')` → `records.markBound(binding)`；
+5. 任一失败逆序回滚（agent detach → session detach → handle close → agent dispose → scope dispose），并 `runtime.close()`（binding → `closed`）。
+
+**resume**（`resumeExternalSession`，冷恢复路径）：
+
+1. binding store 查 binding（无 → `NOT_FOUND`）；
+2. `runtime.resumeSession(id, { attach: 'lazy' })`——校验 binding 并返回 detached 句柄，**不启动 Harness 进程**；
+3. `sessionPersistence.open(id, 'write')` → `read(0)` → `interruptedTurnClosers` 追加崩溃修复 → `sessions.prepare(id, { seed, meta, inheritedEventCount, eventState })`；
+4. 同一 `initialize`（source `'resume'`）。失败时 handle/runtime detach，binding 保持 `active` 供重试，未登记窗口由 veto 保护。
+
+**dispose**（host 关闭 / 插件卸载）：`agent.dispose()`（停 driver → runtime `detach()`，**不断开 binding**）→ agents detach → sessions remove → handle close → scope dispose。原生会话因此在宿主重启后可由插件重新登记。
+
+## 3. ExternalAgent 与回合驱动
+
+实现于 `agent/external-agent.ts`、`agent/inbox.ts`、`agent/outcomes.ts`、`agent/content.ts`、`agent/model.ts`。
+
+- **DSH inbox 即队列**：`followup` / `send` → `inbox.splice('next-turn', …)` + wake；driver 每次至多认领一个 next-turn 消息，runtime 侧队列因此不超过在飞 submit。`steer` 要求 runtime 协商支持 steering，否则抛 `UNSUPPORTED`（绝不静默转排队）；`inject` 恒 `UNSUPPORTED`；`cancel(cause, { keepInbox })` → 按 keepInbox 清 inbox + `runtime.cancel({ clearQueue: !keepInbox })`；`whenIdle` = phase idle + 无 maintenance + inbox 空 + runtime 非 running/starting；`runMaintenance` 仅在空闲时执行宿主任务（本框架不内建维护动作）。
+- **回合**：`turn/start { turn }` + `user/message`（真实被接纳输入，`surfaceOp: 'append'`）→ `runtime.submit(input, { mode: 'queue' })` → 等 runtime `turn.ended`（期间 next-step 消息按 steering 送入运行中 Turn）→ `turn/end { turn, reason }`。reason 由 `turnEndReasonFor` 映射：completed→`completed`；cancelled→`aborted`+cancelCause；failed/refused/max-turn-requests→`error`；max-tokens→`max-tokens`；精确 runtime outcome 另存 `plugin:…/turn` 记录。
+- **inbox 持久化**：`agent/inbox/spliced` 是 inbox 的持久载体；`inboxProjectionDefinition`（key `'inbox'`，stateVersion 1）经 `ctx.sessionProjections.register` 注册，原生队列 UI/编辑/移除直接作用于它。
+- **模型隔离**：`model.current()` 恒 `undefined`（避免伪造 provider 触发原生 `ctx.llm` 查询）；`model.select()` 抛 `UNSUPPORTED`——模型权威属于外部 Runtime（AD-08 / ADR-0004 决策 5）。
+- **状态**：`status` 由 driver phase 驱动（`idle`/`running`），`agent/status` 照常经 `agentEvents` 派发。
+
+## 4. 事件与插件记录
+
+- 原生 Session 事件只写真值：`turn/start`、`user/message`、`turn/end`、`agent/inbox/spliced`。
+- 外部输出经 `SessionRecordWriter`（`persistence/plugin-records.ts`——**唯一**调用 `appendPluginRecord` 的模块，ADR-0007 受限依赖）写为 `plugin:dsh-ear/<kind>` ignorable 记录，共七种：
+  - `output`：message/reasoning delta（同 merge key 合并，约 250 ms 或边界冲刷，记录带 `stream` id）、`tool.observed`、`plan.updated`；
+  - `turn`：runtime `turn.ended` 的精确 outcome；
+  - `permission`：permission.requested/resolved；
+  - `session`：config.updated、commands.updated、session.info、usage.reported、extension（另有 `writeConfigOptions` 在 attach 时补写的 config 快照——eager attach 的 `config.updated` 事件早于记录订阅，到不了 writer）；
+  - `status`：`session.state`（运行状态与 failure）；
+  - `capabilities`：attach 协商结果，变化时写入；
+  - `binding`：创建/恢复发布完成后写一次的所有权标记——fork 的继承前缀会原样携带它，是 veto 识别原生 fork 的唯一持久证据。
+- `replay: true` 的 runtime 事件不记录（历史已在 DSH 日志中）。记录写入是 best-effort：append 失败被吞掉，不影响驱动；读者必须容忍缺失/未知记录。
+
+## 5. 冷恢复与 fail-closed veto
+
+- 插件 `start()` 对所有 `status: 'active' && host.kind === 'dsh'` 的 binding 执行 resume 事务（`Promise.allSettled`，单条失败仅 warn，该会话保持未登记、由 veto 保护）。
+- `attach: 'lazy'` 保证首次提交前不启动 Harness 进程——真实 Host 已验证：重启后 fixture pidfile 不变，首次 prompt 才拉起进程并 `session/resume` 回**同一** `externalSessionId`（fixture 会话存储计数不变，无历史重放）。
+- **veto**（`lifecycle/veto.ts`，serial `agent/created` 监听器）：agent 不是 `ExternalAgent` 且满足任一条件即抛错——(a) sessionId 在 binding store 中有 binding（任意状态）；(b) `header.parentSession` 有 binding；(c) `header.isSeeded` 且继承前缀 `[0, inheritedEventCount)` 内含 `plugin:dsh-ear/` 记录。抛错使 `agents.announce` 失败、创建事务逆序回滚、已持久化日志仍可读（真实 Host 已验证两条路径）。
+- **preset 哨兵（第二道 fail-closed 层，插件缺席时生效）**：每个 external session 的创建 header 写入 `agentPreset: 'dsh-ear/external'`（`EXTERNAL_SESSION_AGENT_PRESET`，adapter-dsh 导出）。原生 `dsh-api-session-controller` 的冷恢复路径 `resumeObserved` 在 `ctx.agents.resume` **之前**先 `composeAgent(presetForObservation(observation))` → `agentPresets.resolve(哨兵)` → `RemoteError('agent-preset/not-found')`——插件缺席（`plugin remove` / 兼容门禁拒绝）时，原生 prompt/follow/selectModel/rename/updateQueue/fork 等所有经 `resolve()` 的触发点都在原生 factory 介入前失败关闭。`dsh-headless` 的 `assertAdoptable` 对任何已记录 preset 一律拒绝收养，同样覆盖。前提：profile 挂载 `agent-preset-registry`（`web` profile 由 `dsh-web-app` 挂载，已核实）；不挂 registry 的 profile（acp/sdk/default）无 `composeAgent`，该层不生效。
+- **preset 重绑封锁（哨兵防覆写）**：`agentPresets.select`/`recompose` 经 `bindScopeParent` 把 agent scope key 挂到 preset generation 下并追加 `agent-preset/selected`——会覆写哨兵。`ExternalAgent` 构造时把自身 scope key 预绑定到私有哨兵父级（`bindScopeParent` 对已绑定 key 抛错），使 select/recompose 在 bind 阶段失败、append 永不发生；`generationFor`/`composedPreset`/`serviceFor` 读到的组合与之前一致（无 preset）。真实 Host 已验证：对 blank external session 调 `agentPresets.select(agent,'minimal')` 被拒，projection 仍为哨兵、日志无 `agent-preset/selected`。
+- **blank-reuse 残余（已知未覆盖）**：external session 与原生会话一样在创建/恢复时即 `attachSession` 进 workspace——这是 hero composer 工作所必需的（blank 会话只有 workspace 成员才能渲染可输入的 composer；延迟 attach 会让 blank external session 永远无法发出第一条 prompt，已实测否决该方案）。因此 blank 期间的 external session 是 `session/create` 的 blank-reuse 候选：workspace 作用域的 `session/create`（UI「新建会话」点击或刻意 API 调用）可经 `claim`/`reuseLive`/`reuseSetup` 用**请求方** preset 直走 `ctx.agents.resume`——该路径不读 header 哨兵、会追加 `agent-preset/selected` 覆写 projection。插件在场时 `agent/created` veto / preset scope 封锁兜底（创建失败而非接管）；插件缺席时此路径仍可接管——与 cwd-only 刻意调用同属残余，根治待上游提案 1（持久所有权标记）。
+- **已知上游缺口（残余）**：插件未加载时 veto 不存在；哨兵覆盖所有 `resolve()`→`resumeObserved` 路径，但 `session/create` 的 `claim`/`reuseLive`/`reuseSetup`（workspace 作用域新建会话的 blank 复用 + cwd-only 刻意调用）用请求 preset 直接 `agents.resume`，不读 header 哨兵——blank external session 在插件缺席窗口内仍可被原生接管（见上条）。fork/subagent/agent-team 的 `ctx.agents.resume` 直调路径同样不经 `presetForObservation`——fork 已被 veto(c) 覆盖（插件在场），插件缺席时残余。根治方案见 [upstream-proposals.md](../reference/upstream-proposals.md) 提案 1（持久所有权标记）。
+
+## 6. Remote API
+
+`externalAgentRuntime` namespace（typert `@Remote`，`adapter-dsh/src/remote.ts`）：`listAgents`、`probeAgent`、`createExternalSession({ agentId, cwd })`、`getBinding`、`listBindings`、`configOptions`、`setConfigOption`、`respondToPermission`、`closeSession`。所有方法签名统一为 `(request, signal)`——wire 契约由网关按参数名推导，`request`/`signal` 同时保证 `{request}` 载荷形状与真实取消通道。错误映射：`NOT_FOUND`→`external-agent/not-found`、`UNSUPPORTED`→`external-agent/unsupported`、`INVALID_INPUT`→`gateway/bad-request`、其余→`gateway/internal`。真实 `/api` wire 路径由 `tests/integration/dsh-host-api.spec.ts` 覆盖（HTTP RPC 打到 booted web host）。
+
+## 7. 真实 Host 验证（G3 证据）
+
+`pnpm test:host`（`vitest.host.config.ts`，opt-in；`pnpm test` 排除 `tests/integration/**`）：scratch `$DSH_HOME` + 真实 `dsh plugin --profile web add` + 进程内 `runProfile` 启动真实 `web` profile，`--patch` overlay 向 service 行注入 `agents[]`；Harness 为 adapter-acp stdio fixture agent（外加一个 `devin acp` 真实 Agent 用例）。已验证：native/external 共存、原生 `session.prompt`→external turn + 诚实事件 + 插件记录、原生 `session.cancel`→`aborted`、原生 `updateQueue` 移除排队输入、fork veto、重启懒恢复同会话、未登记 binding 的原生恢复被拒且日志可读、关闭无残留进程且 binding 仍 `active`、`devin acp` 真实 prompt completed。
+
+## 8. M5：审批桥、会话投影与客户端 UI
+
+### 8.1 权限请求 → 原生 ApprovalPanel
+
+实现于 `agent/approvals.ts`（`ExternalAgentApprovals`），由 `external-agent.ts` 在 runtime `permission.requested`/`resolved` 时驱动：
+
+- 每个 `permission.requested` 经 `ctx.get('approval').request({ agent, toolName, reason, signal })` 进入宿主审批瀑布——`dsh-user-approval` 在 web profile 中由 `dsh-base` 挂载，因此请求以原生 `approval/asked`/`decided` 审计对 + `approval/request` 事件到达浏览器，原生 ApprovalPanel 直接应答（`@deepseek-ai/dsh-user-approval` 是 adapter-dsh/plugin 的可选 peer，非 web profile 缺席时降级为 fail-closed）。
+- 结果映射只选 harness 实际提供的 option：`allowed-once`→`allow-once`，`rejected`→`reject-once`；`ApprovalOutcome` 没有「总是允许」语义，`allow-always`/`reject-always` 永不选择；所需 kind 未提供、审批服务缺席、询问抛错或 turn 已关闭 → 应答 `cancelled`（fail closed，绝不自动允许）。
+- 宿主审批策略（含 auto-approve/`never`）现在治理经客户端路由的 harness 权限请求；它不约束 harness 自身工具权限超出其实际询问的范围。
+- 挂起的 ask 在所属 turn 结束、会话失败/关闭、dispose 时 abort；harness 自行 `permission.resolved` 时撤回 ask 并抑制迟到应答。
+
+### 8.2 `externalAgentRuntime` 会话投影
+
+`projection/external-runtime.ts` 注册 `key: 'externalAgentRuntime'` 的 `ProjectionDefinition`（`wire.view`，`stateVersion: 1`），与 inbox 投影一并在 `service.ts` 注册。它是纯 fold：把本插件七种 `plugin:` 记录 + 原生 `approval/asked|decided` 审计对折叠成客户端可见的 `ExternalAgentRuntimeProjection`（`isExternal`、`agentDefinitionId`、`bindingStatus`、`runtimeState`、`runtimeFailure`、`capabilities`、`configOptions`、`commands`、`pendingPermissions`、`pendingApprovals`、`lastTurnOutcome`、`title`、`usage`）。`output` 记录与无关事件原样返回同一 state 引用——token 流零投影成本。客户端在 `packages/plugin/src/client/projection.ts` 做同 key 的 `SessionProjectionMap` 合并（结构镜像，浏览器包不引用 `@dsh-ear/*`）。字段级映射见 [event-projection.md §4](./event-projection.md)。
+
+### 8.3 浏览器客户端（`packages/plugin/src/client`）
+
+全部走公开接缝，无私有 API、无虚构原生事件：
+
+- **会话节点**：`nodes.ts` 六个 `ConversationNodeDefinition`（message/reasoning/tool/plan/turn-notice/status）经 `ctx.uiConversation.events.register` 注册，`ChatNodeDataMap` 合并声明五个 `external-*` kind，经 `conversation.chat.node` keyed slot 由 `views.tsx` 渲染。折叠逻辑在 `records.ts`（纯函数，无 React/cordis），历史回放与 live 同路径，重连走原生事件窗口。
+- **槽位 UI**：`conversation.hero.options` + `sidebar.footer.action` 的「New external session」入口 → `listAgents` → 选 agent + cwd → `createExternalSession` → `uiWorkspace.openSession`；`conversation.session.header.actions` 的徽标（External 标签 + agent id + 运行状态 + 配置齿轮）；`conversation.input.dock` 的常驻提示条（「原生模型选择器不适用」+ Settings 按钮打开同一配置弹窗）。
+- **配置权威**：配置项完全来自投影 `configOptions`（harness 自报的 model/mode/effort 分组），写入经 Remote `setConfigOption` → runtime → ACP `session/set_config_option`；`config.updated` 记录折叠回投影后弹窗自动刷新。
+- **blank-header 事实（已实测）**：`conversation.session.header.actions` 位于 `ConversationSessionHeader` 的 `{!hideChrome}` 分支内，`blank` 会话（首个 `turn/start` 前）隐藏全部 header chrome——徽标与齿轮在首轮前不可达。因此 dock 提示条承载常驻配置入口，徽标齿轮在非 blank 后提供同一弹窗；E2E 断言以 `[data-external-runtime-notice]` 为创建后就绪信号。
+- **模型选择器**：原生 picker 无按会话隐藏的接缝，保持可见；外部会话下其菜单为空（无原生模型可选），dock 提示条指向外部配置；原生 `model.select()` 仍 `UNSUPPORTED`，外部 Runtime 的配置权威不被覆盖。`conversation.input.model.options` 菜单子槽试装后移除：`ModelSelect` 在无当前原生选择时直接进入 `model` 面板、无返回根面板的路径（见 `client/index.ts` 头注与接缝文档 §4.2）。
+- **Remote 客户端**：`rpc.ts` 直接 `connection.rpc.call('/api','externalAgentRuntime/<m>',{args:{request}})`，无 zod codegen；错误包装为 `ExternalAgentRpcError`（携带宿主 `RemoteError` code/details）。
+
+### 8.4 M5 验证证据
+
+- `/api` wire：`tests/integration/dsh-host-api.spec.ts`（真实 HTTP RPC：listAgents、createExternalSession、getBinding、config get/set、closeSession 等 10 例）。
+- 审批映射单测：`adapter-dsh/test/unit/approvals.spec.ts`（14 例：全 option-kind 组合、abort、fail-closed）。
+- 投影 fold 单测：`adapter-dsh/test/unit/external-runtime-projection.spec.ts`（33 例：各记录 kind、引用稳定性、wire schema）。
+- 客户端 fold/节点单测：`packages/plugin/test/client-{records,nodes,rpc,surface-utils,views,surfaces}.spec.ts(x)`。
+- Browser E2E：`pnpm test:e2e`（opt-in，`playwright.config.ts`）→ `tests/e2e/external-session.spec.ts` 7 场景全绿：富回合渲染全部节点类、配置弹窗往返、reload 重放一致节点、原生 ApprovalPanel 应答 allow_once/reject_once、stop 取消慢回合、原生会话共存、host 重启后重开续聊。截图/trace 在 `artifacts/e2e/<date>/`（gitignored）。
+
+## 9. 已知限制
+
+- 插件未加载窗口的残余路径（§5：哨兵已覆盖 `resolve()` 系触发点；`session/create` claim/blank-reuse 与无 registry profile 为已知残余，见 upstream-proposals 提案 1）。
+- External Session 的原生 fork 不支持（veto 拒绝，AD-08）。
+- 冷会话上的原生 `session.cancel` 返回 `session/not-found`（上游 cancel 不做冷恢复）；插件侧如需冷取消语义需另行设计。
+- External Session 的 `header.agentPreset` 为**刻意未注册的哨兵**（`EXTERNAL_SESSION_AGENT_PRESET`）：原生 preset 选择器/标签会把它当未知 preset 原样展示（`presetForSession` 只读 projection、不校验注册表），对 blank external session 的 preset 挑选会被 scope 封锁拒绝（错误文案为底层 `dsh-scope` 原文，观感粗糙但语义正确）；哨兵只对哨兵引入之后创建的会话生效，旧会话仍只有 veto 一层。
+- blank external session 在插件缺席窗口内是 workspace blank-reuse 候选（§5）：UI「新建会话」点击或 cwd-only `session/create` 可经 `claim`/`reuseSetup` 原生接管——需要上游持久所有权标记（提案 1）才能根治；blank 期本就短暂（首次 prompt 后即非 blank），且插件在场时 veto/封锁兜底。
+- `modelCatalog` / `selectModel` 对 external session 拒绝（模型权威在外部 Runtime）。
+- 原生 Agent 回归在真实 Host 中只验证到创建/列表/状态（无模型凭据时不能发真实 prompt）。
+- 审批桥只应答 `allow-once`/`reject-once` 对应的 option：原生 `ApprovalOutcome` 无「总是」语义，harness 若只提供 `allow-always` 类选项会得到 `cancelled`；审批服务缺席（非 web profile）同样 fail closed。
+- 会话头部徽标在 blank 会话期被原生 chrome 规则隐藏（§8.3），配置入口由 composer dock 提示条承载——这是上游布局事实，非插件缺陷。
+- **启动时 eager 重注册**：插件启动会对每条 `status: 'active'` 且 `host.kind === 'dsh'` 的 binding 执行恢复事务——打开 session 持久化写句柄并读取每份日志、`sessions.prepare`/`enter`/`announce`、`agents.enter`/`announce`；但 runtime 侧保持 `attach: 'lazy'`，**不启动 Harness 进程**。这与原生「无 eager resume」策略不同：binding 数量大时启动开销与持久化读取量随会话数线性增长，是已知的规模化限制；单条失败被隔离并记 warn，该会话保持未注册、由 veto 保护。
+- **重注册窗口内的 `session/writer-held`**：恢复事务从 `persistence.open`（取得写句柄与会话写入权）到 `agents.announce`（agent 对 `ctx.agents.get` 可见）之间存在一个窗口；此窗口内到达的 `session/prompt` 找不到 live agent，原生 resolver 会尝试自己 resume 并以 `SessionAlreadyOwnedError` 失败为 `session/writer-held`（上游 `resumes` 去重只覆盖它自己的恢复路径，不覆盖插件持有的写句柄）。窗口随 announce 完成即关闭，客户端重试即可；`dsh-host-crash.spec.ts` 的 SIGKILL→respawn→prompt 场景实测命中并以重试通过。

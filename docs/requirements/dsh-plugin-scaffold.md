@@ -25,7 +25,7 @@
 - 精确版本 allowlist（当前 `0.2.1-rc.2`）；
 - `supported` / `unsupported` / `mixed` / `incomplete` 四种判定；
 - 可选包按“谁加载副本”分为运行时可选与宿主服务两类；
-- `DSH_PLUGIN_SCAFFOLD_COMPAT=warn` 仅供升级车道；
+- `DSH_EAR_COMPAT=warn` 仅供升级车道；
 - `pnpm compat:check` 守住 allowlist、peerDependencies、开发 pin、已安装树四者一致。
 
 ### 2.3 构建与验证链
@@ -63,12 +63,12 @@
 
 ## 4. 风险
 
-| 风险 | 后果 | 缓解 |
-| --- | --- | --- |
-| 上游加载规则改变 | client 半部静默不加载 | client 锚点行由 `tests/patch.spec.ts` 与 `smoke:compose` 双重钉住；`docs/troubleshooting/client-bundle-not-in-boot-graph.md` 记录机制 |
-| 派生项目只改包名、不改包清单 | 门禁检查了错误的耦合面 | `src/compat/dsh-version.ts` 文件头明确要求按真实耦合面调整；`compat:check` 强制 allowlist 与 peers 一致 |
-| 有人用 `warn` 绕过生产问题 | 未验证版本上运行插件 | `warn` 只放宽 `unsupported`；`mixed` / `incomplete` 始终 fail-closed；文档与 AGENTS.md 明确唯一合法调用者 |
-| 脚手架长期不跟进上游 | 基线版本过期 | `upgrade.yml` 每周探测候选版本，绿灯后由人工提升矩阵 |
+| 风险                         | 后果                   | 缓解                                                                                                                                  |
+| ---------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| 上游加载规则改变             | client 半部静默不加载  | client 锚点行由 `tests/patch.spec.ts` 与 `smoke:compose` 双重钉住；`docs/troubleshooting/client-bundle-not-in-boot-graph.md` 记录机制 |
+| 派生项目只改包名、不改包清单 | 门禁检查了错误的耦合面 | `src/compat/dsh-version.ts` 文件头明确要求按真实耦合面调整；`compat:check` 强制 allowlist 与 peers 一致                               |
+| 有人用 `warn` 绕过生产问题   | 未验证版本上运行插件   | `warn` 只放宽 `unsupported`；`mixed` / `incomplete` 始终 fail-closed；文档与 AGENTS.md 明确唯一合法调用者                             |
+| 脚手架长期不跟进上游         | 基线版本过期           | `upgrade.yml` 每周探测候选版本，绿灯后由人工提升矩阵                                                                                  |
 
 ## 5. 验收标准
 

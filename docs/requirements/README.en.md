@@ -22,9 +22,10 @@
 
 ## Current State
 
-The first requirements document is defined:
+Requirements documents defined:
 
-- [dsh-plugin-scaffold.md](./dsh-plugin-scaffold.md) — the DSH plugin scaffold requirements (status: initialization complete, `v0.0.0` unreleased).
+- [product-definition.md](./product-definition.md) — the DSH External Agent Runtime Framework product definition (the current requirements source of truth).
+- [dsh-plugin-scaffold.md](./dsh-plugin-scaffold.md) — the scaffold-era development requirements (historical, superseded by the product definition).
 
 ## Naming Convention
 

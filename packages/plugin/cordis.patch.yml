@@ -1,0 +1,42 @@
+# DSH External Agent Runtime bundle: mount the compatibility gate, the plugin's
+# host half, and the bare-name client-graph anchor.
+#
+# This plugin widens nothing on its own. Every row that consumes a host
+# service injects `externalAgentRuntimeCompat`, so a harness whose DSH release
+# is not on this plugin's allowlist degrades to "plugin not installed" instead
+# of running against an unverified shape.
+#
+# The last row is the client-graph anchor: the web client-module scan reads a
+# package's `dsh.client` declaration only from a loader row mounted at the
+# bare package name (subpath rows are never client rows), so this no-op
+# carrier row is what gets `lib/client.js` served to the browser.
+- insert:
+    # The compatibility gate comes first, and every widened-authority row
+    # below injects `externalAgentRuntimeCompat`. If the installed DSH release
+    # is not on this plugin's allowlist, this row throws and none of them start.
+    - id: dsh-ear-compat
+      name: 'dsh-ear/compat'
+    # The plugin's composition root: wires the runtime core, the DSH
+    # integration (external sessions as native agents) and the Remote
+    # namespace, and provides `ctx.externalAgentRuntime`.
+    #
+    # Optional row config — external agent definitions, zero by default:
+    #
+    #   config:
+    #     agents:
+    #       - id: my-agent
+    #         displayName: My Agent        # optional, defaults to id
+    #         command: my-agent-acp       # executable name or absolute path
+    #         args: ['--acp']             # optional
+    #         env: {API_KEY: ...}         # optional, added to inherited env
+    #         flavor: codex               # optional runtime flavor
+    #         hostCapabilities:           # optional, every flag defaults off
+    #           fileSystem: false
+    #           terminal: false
+    #         runtimeOptions: {}          # optional, runtime-specific
+    - id: dsh-ear-service
+      name: 'dsh-ear/service'
+    # The client-graph anchor: mounted at the bare package name so the web
+    # client-module scan reads this package's `dsh.client` declaration.
+    - id: dsh-ear-client
+      name: 'dsh-ear'

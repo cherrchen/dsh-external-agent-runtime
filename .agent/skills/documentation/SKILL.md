@@ -36,19 +36,19 @@
 
 ## 2. 文档位置规则
 
-| 目录 | 存放内容 |
-| --- | --- |
-| `docs/roadmap/` | 跨版本路线图、里程碑状态、版本编号口径与进度总账（`docs/roadmap/README.md` 为唯一真源） |
-| `docs/requirements/` | 产品需求、系统需求、functional / non-functional requirements、constraints |
-| `docs/architecture/` | Current / Target Architecture、subsystem design、component boundaries、data flow、system-level technical design |
-| `docs/decisions/` | Architecture Decision Records、重要工程决策、有长期后果的技术选择 |
-| `docs/plans/active/` | 正在执行的单次具体任务（Feature / Refactor / Migration / Architecture Change）实施计划 |
-| `docs/plans/completed/` | 已完成并归档的单次任务 Plan |
-| `docs/development/` | environment setup、development workflow、testing、lint、build、release、debugging、engineering practices |
-| `docs/guide/` | 面向使用者的操作细节与机制语义说明 |
-| `docs/reference/` | stable technical reference、API、schema、protocol、configuration reference、file format |
-| `docs/troubleshooting/` | recurring issue、symptoms、root cause、diagnosis、verified solution |
-| `.agent/note/` | 对未来 Coding Agent 有长期价值、且重新通过代码考古获得成本较高的知识 |
+| 目录                    | 存放内容                                                                                                        |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `docs/roadmap/`         | 跨版本路线图、里程碑状态、版本编号口径与进度总账（`docs/roadmap/README.md` 为唯一真源）                         |
+| `docs/requirements/`    | 产品需求、系统需求、functional / non-functional requirements、constraints                                       |
+| `docs/architecture/`    | Current / Target Architecture、subsystem design、component boundaries、data flow、system-level technical design |
+| `docs/decisions/`       | Architecture Decision Records、重要工程决策、有长期后果的技术选择                                               |
+| `docs/plans/active/`    | 正在执行的单次具体任务（Feature / Refactor / Migration / Architecture Change）实施计划                          |
+| `docs/plans/completed/` | 已完成并归档的单次任务 Plan                                                                                     |
+| `docs/development/`     | environment setup、development workflow、testing、lint、build、release、debugging、engineering practices        |
+| `docs/guide/`           | 面向使用者的操作细节与机制语义说明                                                                              |
+| `docs/reference/`       | stable technical reference、API、schema、protocol、configuration reference、file format                         |
+| `docs/troubleshooting/` | recurring issue、symptoms、root cause、diagnosis、verified solution                                             |
+| `.agent/note/`          | 对未来 Coding Agent 有长期价值、且重新通过代码考古获得成本较高的知识                                            |
 
 各目录的详细边界以该目录的 README 为准。
 

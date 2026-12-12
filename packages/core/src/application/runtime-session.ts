@@ -1,0 +1,1026 @@
+/**
+ * RuntimeSession: one live handle on one runtime session — the state machine,
+ * FIFO input queue, serial turn loop, permission mediation, event fan-out and
+ * tool-endpoint lifecycle described in `docs/architecture/session-lifecycle.md`.
+ *
+ * One {@link RuntimeConnection} backs one session at a time (decision recorded
+ * in the spec): isolation and crash containment over connection pooling.
+ *
+ * @module @dsh-ear/core/application/runtime-session
+ */
+
+import { RuntimeError, brandId, toRuntimeFailure, unsupported } from '@dsh-ear/contracts'
+import type {
+  AgentCapabilities,
+  AgentDefinition,
+  ConfigOption,
+  CreateSessionRequest,
+  DeliveryMode,
+  InputContent,
+  InputId,
+  InputItem,
+  PermissionOutcome,
+  PermissionRequest,
+  PermissionRequestId,
+  RuntimeBinding,
+  RuntimeEvent,
+  RuntimeEventEnvelope,
+  RuntimeEventListener,
+  RuntimeFailure,
+  RuntimeSessionHandle,
+  RuntimeSessionId,
+  RuntimeSessionSnapshot,
+  SessionState,
+  SubmitReceipt,
+  TurnId,
+  TurnOutcome,
+} from '@dsh-ear/contracts'
+import {
+  canSubmitIn,
+  isAttachedState,
+  isTerminalState,
+  nextBinding,
+  toolExposureBlocker,
+  unsupportedContentReason,
+} from '../domain/index.ts'
+import type { BindingPatch } from '../domain/bindings.ts'
+import type { AgentRuntimePort, AgentSessionPort, RuntimeConnection } from '../ports/agent-runtime.ts'
+import type { HostServices } from '../ports/host-capability.ts'
+import type { BindingStore } from '../ports/persistence.ts'
+import type { ToolEndpoint, ToolExposureHandle, ToolExposurePort } from '../ports/tool-exposure.ts'
+import type { AgentRegistry } from './agent-registry.ts'
+import type { RuntimeRegistry } from './runtime-registry.ts'
+import type {
+  EndpointContent,
+  SessionEndpointRecord,
+  SessionToolContext,
+  ToolAuthority,
+} from './tool-authority.ts'
+
+/** Everything a session needs from the composition root. */
+export interface RuntimeSessionDeps {
+  readonly host: HostServices
+  readonly bindings: BindingStore
+  readonly agents: AgentRegistry
+  readonly runtimes: RuntimeRegistry
+  readonly toolAuthority: ToolAuthority
+  readonly toolExposure?: ToolExposurePort
+  readonly cancelGraceMs: number
+  readonly serviceDisposed: () => boolean
+}
+
+interface ActiveTurn {
+  readonly turnId: TurnId
+  readonly item: InputItem
+  readonly abort: AbortController
+  settled: boolean
+  cancelRequested: boolean
+  readonly settledPromise: Promise<void>
+  readonly resolveSettled: () => void
+}
+
+interface PendingPermission {
+  readonly id: PermissionRequestId
+  readonly resolve: (outcome: PermissionOutcome) => void
+  readonly signal: AbortSignal
+  readonly onAbort: () => void
+}
+
+interface EndpointPublish {
+  readonly endpoints: readonly ToolEndpoint[]
+  readonly handle?: ToolExposureHandle
+  readonly content?: EndpointContent
+}
+
+export interface RuntimeSessionInit {
+  readonly id: RuntimeSessionId
+  readonly binding: RuntimeBinding
+  readonly definition: AgentDefinition
+  readonly runtime: AgentRuntimePort
+  /** `create` sessions attach through `createSession`; `resume` through `resumeSession`. */
+  readonly mode: 'create' | 'resume'
+  readonly deps: RuntimeSessionDeps
+}
+
+export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext {
+  readonly id: RuntimeSessionId
+
+  private readonly deps: RuntimeSessionDeps
+  private readonly definition: AgentDefinition
+  private readonly runtime: AgentRuntimePort
+
+  private sessionState: SessionState
+  private binding: RuntimeBinding
+  private bindingPersisted: boolean
+  private failure: RuntimeFailure | undefined
+  private connection: RuntimeConnection | undefined
+  private unsubscribeClosed: (() => void) | undefined
+  private nativeSession: AgentSessionPort | undefined
+  private advertisedConfigOptions: readonly ConfigOption[] = []
+  private endpointHandle: ToolExposureHandle | undefined
+  private endpointRec: SessionEndpointRecord | undefined
+  private readonly queue: InputItem[] = []
+  private activeTurn: ActiveTurn | undefined
+  private readonly subscribers = new Set<RuntimeEventListener>()
+  private readonly pendingPermissions = new Map<PermissionRequestId, PendingPermission>()
+  private readonly idleWaiters: (() => void)[] = []
+  private seq = 0
+  private attachPromise: Promise<void> | undefined
+  private draining = false
+  private kickPending = false
+  private lifecycleTail: Promise<unknown> = Promise.resolve()
+
+  constructor(init: RuntimeSessionInit) {
+    this.id = init.id
+    this.deps = init.deps
+    this.definition = init.definition
+    this.runtime = init.runtime
+    this.binding = init.binding
+    this.bindingPersisted = init.mode === 'resume'
+    this.sessionState = init.mode === 'create' ? 'starting' : 'detached'
+    this.emitEvent({ type: 'session.state', state: this.sessionState })
+  }
+
+  // ------------------------------------------------------------------
+  // RuntimeSessionHandle — observation
+  // ------------------------------------------------------------------
+
+  snapshot(): RuntimeSessionSnapshot {
+    this.assertServiceAlive()
+    return {
+      binding: { ...this.binding },
+      state: this.sessionState,
+      ...(this.nativeSession !== undefined ? { capabilities: this.nativeSession.capabilities } : {}),
+      ...(this.activeTurn !== undefined ? { activeTurnId: this.activeTurn.turnId } : {}),
+      queued: this.queue.map((item) => ({ id: item.id, content: [...item.content] })),
+      ...(this.failure !== undefined ? { failure: { ...this.failure } } : {}),
+    }
+  }
+
+  capabilities(): AgentCapabilities | undefined {
+    this.assertServiceAlive()
+    return this.nativeSession?.capabilities
+  }
+
+  configOptions(): readonly ConfigOption[] {
+    this.assertServiceAlive()
+    return [...this.advertisedConfigOptions]
+  }
+
+  subscribe(listener: RuntimeEventListener): () => void {
+    this.subscribers.add(listener)
+    return () => {
+      this.subscribers.delete(listener)
+    }
+  }
+
+  whenIdle(): Promise<void> {
+    this.assertServiceAlive()
+    if (this.queue.length === 0 && this.activeTurn === undefined) return Promise.resolve()
+    return new Promise((resolve) => {
+      this.idleWaiters.push(resolve)
+    })
+  }
+
+  // ------------------------------------------------------------------
+  // RuntimeSessionHandle — input
+  // ------------------------------------------------------------------
+
+  async submit(
+    content: readonly InputContent[],
+    options?: { mode?: DeliveryMode; inputId?: InputId },
+  ): Promise<SubmitReceipt> {
+    this.assertUsable()
+    const mode = options?.mode ?? 'queue'
+    const inputId = options?.inputId ?? brandId<InputId>(this.deps.host.ids.mint('input'))
+
+    if (mode === 'steer' && this.isTurnRunning()) {
+      const native = this.nativeSession
+      const capabilities = native?.capabilities
+      const steering = capabilities?.session.steering
+      if (
+        native === undefined ||
+        capabilities === undefined ||
+        native.steer === undefined ||
+        steering === undefined ||
+        !steering.supported
+      ) {
+        const reason = steering?.supported === false ? steering.reason : 'steering was not negotiated'
+        throw unsupported('session.steer', reason)
+      }
+      const bad = unsupportedContentReason(capabilities, content)
+      if (bad !== undefined) throw unsupported('input.content', bad)
+      await native.steer(this.activeTurn!.turnId, { id: inputId, content: [...content] })
+      return { inputId, disposition: 'steered' }
+    }
+
+    if (isAttachedState(this.sessionState)) {
+      const capabilities = this.nativeSession?.capabilities
+      const bad = capabilities === undefined ? undefined : unsupportedContentReason(capabilities, content)
+      if (bad !== undefined) throw unsupported('input.content', bad)
+    }
+
+    this.queue.push({ id: inputId, content: [...content] })
+    this.kick()
+    // Let an in-flight drain finalize (its `finally` may restart for this
+    // item) before deciding whether this input started a turn.
+    await Promise.resolve()
+    const turn = this.activeTurn
+    if (this.sessionState === 'running' && turn !== undefined && !turn.settled && turn.item.id === inputId) {
+      return { inputId, disposition: 'started', turnId: turn.turnId }
+    }
+    return { inputId, disposition: 'queued' }
+  }
+
+  withdraw(inputId: InputId): boolean {
+    this.assertUsable()
+    const index = this.queue.findIndex((item) => item.id === inputId)
+    if (index === -1) return false
+    this.queue.splice(index, 1)
+    this.checkIdle()
+    return true
+  }
+
+  async cancel(options?: { clearQueue?: boolean }): Promise<void> {
+    this.assertUsable()
+    if (options?.clearQueue === true) {
+      this.queue.length = 0
+      this.checkIdle()
+    }
+    const turn = this.activeTurn
+    if (this.sessionState !== 'running' || turn === undefined || turn.settled) return
+    const cancelCapability = this.nativeSession?.capabilities.session.cancel
+    if (cancelCapability === undefined || !cancelCapability.supported) {
+      const reason = cancelCapability?.supported === false ? cancelCapability.reason : 'no attached session'
+      throw unsupported('session.cancel', reason)
+    }
+    turn.cancelRequested = true
+    turn.abort.abort()
+    await Promise.race([
+      turn.settledPromise,
+      this.delay(this.deps.cancelGraceMs).then(() => this.forceCloseForCancel(turn)),
+    ])
+  }
+
+  async setConfigOption(optionId: string, value: string): Promise<readonly ConfigOption[]> {
+    this.assertUsable()
+    const native = this.nativeSession
+    if (native === undefined) {
+      throw this.invalidState(`session ${this.id} has no attached native session`)
+    }
+    const capability = native.capabilities.configuration
+    if (capability.supported === false) {
+      throw unsupported('session.setConfigOption', capability.reason)
+    }
+    const options = await native.setConfigOption(optionId, value)
+    this.advertisedConfigOptions = [...options]
+    this.emitEvent({ type: 'config.updated', options: [...options] })
+    return [...options]
+  }
+
+  respondToPermission(requestId: PermissionRequestId, outcome: PermissionOutcome): void {
+    this.assertUsable()
+    if (!this.pendingPermissions.has(requestId)) {
+      throw new RuntimeError('NOT_FOUND', `no pending permission request: ${requestId}`, {
+        details: { requestId },
+      })
+    }
+    this.settlePermission(requestId, outcome)
+  }
+
+  // ------------------------------------------------------------------
+  // RuntimeSessionHandle — lifecycle
+  // ------------------------------------------------------------------
+
+  /** Attach now (used by eager `resumeSession`); resolves once `idle` or throws. */
+  async attach(): Promise<void> {
+    this.assertServiceAlive()
+    await this.ensureAttached()
+  }
+
+  async detach(): Promise<void> {
+    this.assertServiceAlive()
+    await this.serialized(async () => {
+      if (this.sessionState === 'closed' || this.sessionState === 'failed') return
+      if (this.sessionState === 'detached' && this.connection === undefined) return
+      const turn = this.activeTurn
+      if (turn !== undefined && !turn.settled) {
+        turn.cancelRequested = true
+        turn.abort.abort()
+      }
+      await this.teardownConnection()
+      if (turn !== undefined && !turn.settled) {
+        turn.settled = true
+        turn.resolveSettled()
+        if (this.activeTurn === turn) this.activeTurn = undefined
+        this.settleAllPermissions({ kind: 'cancelled' })
+        this.emitEvent({ type: 'turn.ended', turnId: turn.turnId, outcome: { kind: 'cancelled' } })
+      } else {
+        this.settleAllPermissions({ kind: 'cancelled' })
+      }
+      this.setState('detached')
+      this.checkIdle()
+    })
+  }
+
+  async close(): Promise<void> {
+    this.assertServiceAlive()
+    await this.serialized(async () => {
+      if (this.sessionState === 'closed') return
+      this.setState('closing')
+      const turn = this.activeTurn
+      if (turn !== undefined && !turn.settled) {
+        turn.cancelRequested = true
+        turn.abort.abort()
+        await Promise.race([turn.settledPromise, this.delay(this.deps.cancelGraceMs)])
+      }
+      this.queue.length = 0
+      this.checkIdle()
+      await this.teardownConnection({ closeNative: true })
+      if (turn !== undefined && !turn.settled) {
+        turn.settled = true
+        turn.resolveSettled()
+        if (this.activeTurn === turn) this.activeTurn = undefined
+        this.emitEvent({ type: 'turn.ended', turnId: turn.turnId, outcome: { kind: 'cancelled' } })
+      }
+      this.settleAllPermissions({ kind: 'cancelled' })
+      this.deps.toolAuthority.sessionEnded(this.id)
+      await this.persistBindingClosed()
+      this.setState('closed')
+      this.checkIdle()
+    })
+  }
+
+  /** First attach for a `create`-mode session; the service drives this once. */
+  async createAndAttach(request: CreateSessionRequest): Promise<void> {
+    this.assertServiceAlive()
+    await this.serialized(() => this.createNative(request))
+  }
+
+  // ------------------------------------------------------------------
+  // SessionToolContext (tool authority seam)
+  // ------------------------------------------------------------------
+
+  state(): SessionState {
+    return this.sessionState
+  }
+
+  endpointRecord(): SessionEndpointRecord | undefined {
+    return this.endpointRec
+  }
+
+  endpointOpen(): boolean {
+    return this.endpointHandle !== undefined
+  }
+
+  async syncToolEndpoint(): Promise<void> {
+    if (this.deps.serviceDisposed()) return
+    const native = this.nativeSession
+    const capabilities = native?.capabilities
+    const port = this.deps.toolExposure
+    if (
+      native === undefined ||
+      capabilities === undefined ||
+      port === undefined ||
+      capabilities.tools.injection !== 'live' ||
+      !isAttachedState(this.sessionState)
+    ) {
+      return
+    }
+    if (this.deps.toolAuthority.attachedTools(this.id).length === 0) {
+      const stale = this.endpointHandle
+      this.endpointHandle = undefined
+      if (stale !== undefined) await stale.close()
+      if (native.updateToolEndpoints !== undefined) await native.updateToolEndpoints([])
+      return
+    }
+    const blocker = toolExposureBlocker(capabilities, port.transports)
+    if (blocker !== undefined) return
+    const content = this.deps.toolAuthority.endpointContent(this.id)
+    if (this.endpointHandle === undefined) {
+      const handle = await port.open({
+        sessionId: this.id,
+        transports: capabilities.tools.transports,
+        gateway: this.deps.toolAuthority,
+      })
+      await handle.setTools(content.descriptors)
+      this.endpointHandle = handle
+      this.endpointRec = { generation: handle.generation, names: content.names }
+      if (native.updateToolEndpoints !== undefined) {
+        await native.updateToolEndpoints([handle.endpoint])
+      }
+    } else {
+      await this.endpointHandle.setTools(content.descriptors)
+      this.endpointRec = {
+        generation: this.endpointHandle.generation,
+        names: content.names,
+      }
+    }
+    this.deps.toolAuthority.markLivePublished(this.id, this.endpointRec.generation)
+  }
+
+  // ------------------------------------------------------------------
+  // Attach paths
+  // ------------------------------------------------------------------
+
+  private ensureAttached(): Promise<void> {
+    if (isAttachedState(this.sessionState)) return Promise.resolve()
+    this.assertServiceAlive()
+    if (this.attachPromise !== undefined) return this.attachPromise
+    const promise = this.serialized(() => this.attachGuarded())
+    this.attachPromise = promise
+    const clear = (): void => {
+      if (this.attachPromise === promise) this.attachPromise = undefined
+    }
+    promise.then(clear, clear)
+    return promise
+  }
+
+  private async attachGuarded(): Promise<void> {
+    if (isAttachedState(this.sessionState)) return
+    const binding = this.binding
+    if (binding.status === 'closed') {
+      throw this.invalidState(`binding for ${this.id} is closed`)
+    }
+    if (binding.status === 'unrecoverable') {
+      const error = new RuntimeError('RESUME_UNAVAILABLE', `binding for ${this.id} is unrecoverable`, {
+        details: { sessionId: this.id },
+      })
+      this.failure = error.toFailure()
+      this.setState('failed', this.failure)
+      throw error
+    }
+    if (binding.resumeStrategy === 'none') {
+      const error = new RuntimeError(
+        'RESUME_UNAVAILABLE',
+        `binding for ${this.id} declares resumeStrategy 'none'`,
+        { details: { sessionId: this.id } },
+      )
+      try {
+        await this.persistBinding({ status: 'unrecoverable' })
+      } catch (persistError) {
+        this.warn('failed to persist unrecoverable binding', persistError)
+      }
+      this.failure = error.toFailure()
+      this.setState('failed', this.failure)
+      throw error
+    }
+    await this.resumeNative()
+  }
+
+  private async createNative(request: CreateSessionRequest): Promise<void> {
+    this.setState('starting')
+    let publish: EndpointPublish | undefined
+    try {
+      const connection = await this.runtime.connect(this.definition, this.deps.host, request.signal)
+      this.connection = connection
+      this.unsubscribeClosed = connection.onClosed((failure) => {
+        if (this.connection === connection) this.handleConnectionClosed(failure)
+      })
+      publish = await this.prepareEndpointForAttach(connection.capabilities)
+      const native = await connection.createSession({
+        cwd: request.cwd,
+        toolEndpoints: publish.endpoints,
+        sink: this.sink,
+        ...(request.signal !== undefined ? { signal: request.signal } : {}),
+      })
+      this.nativeSession = native
+      this.advertisedConfigOptions = [...native.configOptions]
+      this.emitAdvertisedConfigOptions()
+      const now = this.deps.host.clock.now()
+      this.binding = {
+        sessionId: this.id,
+        runtimeId: this.definition.runtimeId,
+        agentDefinitionId: this.definition.id,
+        externalSessionId: native.externalSessionId,
+        cwd: request.cwd,
+        resumeStrategy: connection.resumeStrategy,
+        ...(request.host !== undefined ? { host: request.host } : {}),
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+        revision: 0,
+      }
+      await this.deps.bindings.put(this.binding, undefined)
+      this.bindingPersisted = true
+      await this.finishEndpointPublish(publish)
+      this.setState('idle')
+      this.kick()
+    } catch (error) {
+      await this.closeLeakedEndpoint(publish)
+      this.failure = toRuntimeFailure(error)
+      // The just-created native session is discarded with the failed attach.
+      await this.teardownConnection({ closeNative: true })
+      this.setState('failed', this.failure)
+      throw error
+    }
+  }
+
+  private async resumeNative(): Promise<void> {
+    this.setState('starting')
+    let publish: EndpointPublish | undefined
+    try {
+      const connection = await this.runtime.connect(this.definition, this.deps.host)
+      this.connection = connection
+      this.unsubscribeClosed = connection.onClosed((failure) => {
+        if (this.connection === connection) this.handleConnectionClosed(failure)
+      })
+      const externalSessionId = this.binding.externalSessionId
+      if (externalSessionId === undefined) {
+        throw new RuntimeError('RESUME_UNAVAILABLE', `binding for ${this.id} has no native session id`)
+      }
+      const strategy = this.binding.resumeStrategy
+      if (strategy === 'none') {
+        throw new RuntimeError('RESUME_UNAVAILABLE', `binding for ${this.id} cannot resume`)
+      }
+      publish = await this.prepareEndpointForAttach(connection.capabilities)
+      const native = await connection.resumeSession({
+        externalSessionId,
+        strategy,
+        cwd: this.binding.cwd,
+        toolEndpoints: publish.endpoints,
+        sink: this.sink,
+      })
+      this.nativeSession = native
+      this.advertisedConfigOptions = [...native.configOptions]
+      this.emitAdvertisedConfigOptions()
+      await this.finishEndpointPublish(publish)
+      this.failure = undefined
+      this.setState('idle')
+      this.kick()
+    } catch (error) {
+      await this.closeLeakedEndpoint(publish)
+      await this.handleAttachFailure(error)
+      throw error
+    }
+  }
+
+  /** Close an endpoint opened for an attach that failed before it was published. */
+  private async closeLeakedEndpoint(publish: EndpointPublish | undefined): Promise<void> {
+    if (publish?.handle === undefined) return
+    try {
+      await publish.handle.close()
+    } catch (error) {
+      this.warn('tool endpoint close failed', error)
+    }
+  }
+
+  /** Classify an attach failure: unrecoverable → `failed` + binding `unrecoverable`; else stay `detached`. */
+  private async handleAttachFailure(error: unknown): Promise<void> {
+    await this.teardownConnection()
+    const failure = toRuntimeFailure(error)
+    this.failure = failure
+    if (failure.code === 'RESUME_UNAVAILABLE' || failure.code === 'NOT_FOUND') {
+      try {
+        await this.persistBinding({ status: 'unrecoverable' })
+      } catch (persistError) {
+        this.warn('failed to persist unrecoverable binding', persistError)
+      }
+      this.setState('failed', failure)
+    } else {
+      this.setState('detached')
+    }
+  }
+
+  private async prepareEndpointForAttach(capabilities: AgentCapabilities): Promise<EndpointPublish> {
+    const port = this.deps.toolExposure
+    if (port === undefined) return { endpoints: [] }
+    if (this.deps.toolAuthority.attachedTools(this.id).length === 0) {
+      return { endpoints: [] }
+    }
+    const blocker = toolExposureBlocker(capabilities, port.transports)
+    if (blocker !== undefined) return { endpoints: [] }
+    const content = this.deps.toolAuthority.endpointContent(this.id)
+    const handle = await port.open({
+      sessionId: this.id,
+      transports: capabilities.tools.transports,
+      gateway: this.deps.toolAuthority,
+    })
+    // Publish the tool list BEFORE the endpoint descriptor reaches the
+    // harness: a client that connects inside session/new|resume|load must
+    // already see the full list, not an empty one. A failed attach still
+    // tears the handle down via closeLeakedEndpoint.
+    await handle.setTools(content.descriptors)
+    return { endpoints: [handle.endpoint], handle, content }
+  }
+
+  private async finishEndpointPublish(publish: EndpointPublish): Promise<void> {
+    if (publish.handle === undefined || publish.content === undefined) return
+    this.endpointHandle = publish.handle
+    this.endpointRec = { generation: publish.handle.generation, names: publish.content.names }
+    this.deps.toolAuthority.markEndpointExposed(this.id, publish.handle.generation)
+  }
+
+  // ------------------------------------------------------------------
+  // Turn loop
+  // ------------------------------------------------------------------
+
+  private isTurnRunning(): boolean {
+    return (
+      this.sessionState === 'running' &&
+      this.activeTurn !== undefined &&
+      !this.activeTurn.settled &&
+      this.nativeSession !== undefined
+    )
+  }
+
+  private kick(): void {
+    if (this.deps.serviceDisposed()) return
+    if (this.draining) {
+      // A drain is mid-flight (e.g. settling an externally-failed turn); the
+      // submit that asked for this kick must not be lost — replay it when the
+      // loop finishes.
+      this.kickPending = true
+      return
+    }
+    if (this.queue.length === 0) return
+    if (this.sessionState === 'detached' || this.sessionState === 'idle') {
+      void this.drainQueue()
+    }
+  }
+
+  private async drainQueue(): Promise<void> {
+    if (this.draining) return
+    this.draining = true
+    try {
+      while (this.queue.length > 0) {
+        if (!isAttachedState(this.sessionState)) {
+          if (this.sessionState === 'detached' || this.sessionState === 'starting') {
+            try {
+              await this.ensureAttached()
+            } catch (error) {
+              this.failHeadForAttachError(error)
+              break
+            }
+            continue
+          }
+          break
+        }
+        const head = this.queue[0]
+        if (head === undefined) break
+        const capabilities = this.nativeSession?.capabilities
+        const bad =
+          capabilities === undefined ? undefined : unsupportedContentReason(capabilities, head.content)
+        if (bad !== undefined) {
+          this.queue.shift()
+          this.emitGhostTurn(head, {
+            kind: 'failed',
+            failure: { code: 'UNSUPPORTED', message: bad },
+          })
+          continue
+        }
+        const keepDraining = await this.runNextTurn()
+        if (!keepDraining) break
+      }
+    } finally {
+      this.draining = false
+      const hadPendingKick = this.kickPending
+      this.kickPending = false
+      // Replay a kick swallowed while the loop was exiting, and restart the
+      // drain for leftovers the session can still serve.
+      if (hadPendingKick || (this.queue.length > 0 && isAttachedState(this.sessionState))) {
+        this.kick()
+      }
+      this.checkIdle()
+    }
+  }
+
+  private failHeadForAttachError(error: unknown): void {
+    if (this.sessionState === 'failed') return
+    const head = this.queue.shift()
+    if (head === undefined) return
+    this.emitGhostTurn(head, { kind: 'failed', failure: toRuntimeFailure(error) })
+  }
+
+  private emitGhostTurn(item: InputItem, outcome: TurnOutcome): void {
+    const turnId = brandId<TurnId>(this.deps.host.ids.mint('turn'))
+    this.emitEvent({ type: 'turn.started', turnId, inputIds: [item.id] })
+    this.emitEvent({ type: 'turn.ended', turnId, outcome })
+  }
+
+  /**
+   * Run one turn. Returns `false` when the turn was settled externally
+   * (connection loss, detach, close) — the adapter's prompt promise may never
+   * settle in that case, and the settler already emitted `turn.ended`, so the
+   * drain loop must stop instead of awaiting the dead prompt or re-attaching
+   * on its own (re-attach is demand-driven by the next `submit`).
+   */
+  private async runNextTurn(): Promise<boolean> {
+    const item = this.queue.shift()
+    const native = this.nativeSession
+    if (item === undefined || native === undefined) return true
+    const turnId = brandId<TurnId>(this.deps.host.ids.mint('turn'))
+    let resolveSettled!: () => void
+    const settledPromise = new Promise<void>((resolve) => {
+      resolveSettled = resolve
+    })
+    const turn: ActiveTurn = {
+      turnId,
+      item,
+      abort: new AbortController(),
+      settled: false,
+      cancelRequested: false,
+      settledPromise,
+      resolveSettled,
+    }
+    this.activeTurn = turn
+    this.setState('running')
+    this.emitEvent({ type: 'turn.started', turnId, inputIds: [item.id] })
+    let outcome: TurnOutcome | 'external'
+    try {
+      outcome = await Promise.race<TurnOutcome | 'external'>([
+        native.prompt({ turnId, items: [item], signal: turn.abort.signal }),
+        turn.settledPromise.then(() => 'external' as const),
+      ])
+    } catch (error) {
+      outcome = { kind: 'failed', failure: toRuntimeFailure(error) }
+    }
+    if (outcome === 'external') return false
+    this.finishTurn(turn, outcome)
+    return true
+  }
+
+  private finishTurn(turn: ActiveTurn, outcome: TurnOutcome): void {
+    if (turn.settled) return
+    turn.settled = true
+    turn.resolveSettled()
+    if (this.activeTurn === turn) this.activeTurn = undefined
+    this.settleAllPermissions({ kind: 'cancelled' })
+    this.emitEvent({ type: 'turn.ended', turnId: turn.turnId, outcome })
+    if (this.sessionState === 'running') this.setState('idle')
+    this.checkIdle()
+  }
+
+  private handleConnectionClosed(failure: RuntimeFailure | undefined): void {
+    if (isTerminalState(this.sessionState)) {
+      void this.teardownConnection()
+      return
+    }
+    const turn = this.activeTurn
+    if (turn !== undefined && !turn.settled) {
+      turn.settled = true
+      turn.resolveSettled()
+      if (this.activeTurn === turn) this.activeTurn = undefined
+      const outcome: TurnOutcome = turn.cancelRequested
+        ? { kind: 'cancelled' }
+        : {
+            kind: 'failed',
+            failure: failure ?? {
+              code: 'RUNTIME_EXITED',
+              message: 'runtime connection closed unexpectedly',
+            },
+          }
+      this.settleAllPermissions({ kind: 'cancelled' })
+      this.emitEvent({ type: 'turn.ended', turnId: turn.turnId, outcome })
+    } else {
+      this.settleAllPermissions({ kind: 'cancelled' })
+    }
+    void this.teardownConnection()
+    this.setState('detached')
+    this.checkIdle()
+  }
+
+  private async forceCloseForCancel(turn: ActiveTurn): Promise<void> {
+    if (turn.settled) return
+    const connection = this.connection
+    if (connection !== undefined) {
+      try {
+        await connection.close()
+      } catch (error) {
+        this.warn('connection close during cancel grace failed', error)
+      }
+    }
+    if (!turn.settled) {
+      this.settleTurnCancelledDetached(turn)
+      return
+    }
+    // The adapter settled the turn while the connection was closing (its
+    // pending prompt rejected on close). The connection is gone either way:
+    // release it and detach so the next submit re-attaches.
+    if (this.connection !== undefined || this.nativeSession !== undefined) {
+      await this.teardownConnection()
+    }
+    if (this.sessionState === 'running' || this.sessionState === 'idle') {
+      this.setState('detached')
+    }
+    this.checkIdle()
+  }
+
+  private settleTurnCancelledDetached(turn: ActiveTurn): void {
+    if (turn.settled) return
+    turn.settled = true
+    turn.resolveSettled()
+    if (this.activeTurn === turn) this.activeTurn = undefined
+    this.settleAllPermissions({ kind: 'cancelled' })
+    this.emitEvent({ type: 'turn.ended', turnId: turn.turnId, outcome: { kind: 'cancelled' } })
+    void this.teardownConnection()
+    this.setState('detached')
+    this.checkIdle()
+  }
+
+  // ------------------------------------------------------------------
+  // Permissions
+  // ------------------------------------------------------------------
+
+  private readonly sink = {
+    emit: (event: RuntimeEvent, options?: { replay?: true }): void => {
+      this.emitEvent(event, options?.replay === true)
+    },
+    requestPermission: (
+      request: Omit<PermissionRequest, 'id'>,
+      signal: AbortSignal,
+    ): Promise<PermissionOutcome> => this.requestPermission(request, signal),
+  }
+
+  private requestPermission(
+    request: Omit<PermissionRequest, 'id'>,
+    signal: AbortSignal,
+  ): Promise<PermissionOutcome> {
+    return new Promise((resolve) => {
+      const id = brandId<PermissionRequestId>(this.deps.host.ids.mint('perm'))
+      const entry: PendingPermission = {
+        id,
+        resolve,
+        signal,
+        onAbort: () => this.settlePermission(id, { kind: 'cancelled' }),
+      }
+      this.pendingPermissions.set(id, entry)
+      this.emitEvent({ type: 'permission.requested', request: { id, ...request } })
+      if (signal.aborted) {
+        this.settlePermission(id, { kind: 'cancelled' })
+        return
+      }
+      signal.addEventListener('abort', entry.onAbort, { once: true })
+    })
+  }
+
+  private settlePermission(id: PermissionRequestId, outcome: PermissionOutcome): void {
+    const entry = this.pendingPermissions.get(id)
+    if (entry === undefined) return
+    this.pendingPermissions.delete(id)
+    entry.signal.removeEventListener('abort', entry.onAbort)
+    entry.resolve(outcome)
+    this.emitEvent({ type: 'permission.resolved', requestId: id, outcome })
+  }
+
+  private settleAllPermissions(outcome: PermissionOutcome): void {
+    for (const id of [...this.pendingPermissions.keys()]) {
+      this.settlePermission(id, outcome)
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Events, state, persistence, misc
+  // ------------------------------------------------------------------
+
+  /**
+   * Report the options a just-attached native session advertised. Lazy
+   * attach lands after subscribers exist (the DSH agent subscribes when the
+   * session is published, before the first input triggers the attach), so
+   * this is the only path that reaches the record writer there; on eager
+   * attach it reaches nobody and the subscribe-time snapshot covers the
+   * late joiner instead.
+   */
+  private emitAdvertisedConfigOptions(): void {
+    if (this.advertisedConfigOptions.length === 0) return
+    this.emitEvent({ type: 'config.updated', options: [...this.advertisedConfigOptions] })
+  }
+
+  private emitEvent(event: RuntimeEvent, replay = false): void {
+    const envelope: RuntimeEventEnvelope = {
+      sessionId: this.id,
+      seq: this.seq++,
+      at: this.deps.host.clock.now(),
+      ...(replay ? { replay: true as const } : {}),
+      event,
+    }
+    for (const listener of [...this.subscribers]) {
+      try {
+        listener(envelope)
+      } catch (error) {
+        this.warn('session event subscriber threw', error)
+      }
+    }
+  }
+
+  private setState(state: SessionState, failure?: RuntimeFailure): void {
+    if (this.sessionState === state) return
+    this.sessionState = state
+    if (failure !== undefined) this.failure = failure
+    // A failed session voids its tool authority: grants and attachments are
+    // dropped and in-flight executions abort (same as close).
+    if (state === 'failed') this.deps.toolAuthority.sessionEnded(this.id)
+    this.emitEvent({
+      type: 'session.state',
+      state,
+      ...(this.failure !== undefined ? { failure: this.failure } : {}),
+    })
+  }
+
+  private async persistBinding(patch: BindingPatch): Promise<void> {
+    if (!this.bindingPersisted) return
+    const next = nextBinding(this.binding, patch, this.deps.host.clock.now())
+    await this.deps.bindings.put(next, this.binding.revision)
+    this.binding = next
+  }
+
+  private async persistBindingClosed(): Promise<void> {
+    if (!this.bindingPersisted) return
+    try {
+      const next = nextBinding(this.binding, { status: 'closed' }, this.deps.host.clock.now())
+      await this.deps.bindings.put(next, this.binding.revision)
+      this.binding = next
+    } catch (error) {
+      this.warn('failed to persist closed binding', error)
+    }
+  }
+
+  /**
+   * Release the connection, endpoint and local handles. `closeNative` is true
+   * only for an explicit session `close()` or when discarding a just-created
+   * native session; detach, crash, cancel-grace and attach failure leave the
+   * native session intact for a later resume (the connection close owns every
+   * adapter-local resource).
+   */
+  private async teardownConnection(options?: { closeNative?: boolean }): Promise<void> {
+    const native = this.nativeSession
+    const connection = this.connection
+    const endpoint = this.endpointHandle
+    const unsubscribe = this.unsubscribeClosed
+    this.nativeSession = undefined
+    this.connection = undefined
+    this.endpointHandle = undefined
+    this.endpointRec = undefined
+    this.advertisedConfigOptions = []
+    this.unsubscribeClosed = undefined
+    unsubscribe?.()
+    if (native !== undefined && options?.closeNative === true) {
+      try {
+        await native.close()
+      } catch (error) {
+        this.warn('native session close failed', error)
+      }
+    }
+    if (connection !== undefined) {
+      try {
+        await connection.close()
+      } catch (error) {
+        this.warn('connection close failed', error)
+      }
+    }
+    if (endpoint !== undefined) {
+      try {
+        await endpoint.close()
+      } catch (error) {
+        this.warn('tool endpoint close failed', error)
+      }
+    }
+  }
+
+  private serialized<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.lifecycleTail.then(fn, fn)
+    this.lifecycleTail = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
+  }
+
+  private checkIdle(): void {
+    if (this.queue.length === 0 && this.activeTurn === undefined) {
+      const waiters = this.idleWaiters.splice(0)
+      for (const waiter of waiters) waiter()
+    }
+  }
+
+  private delay(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms)
+      ;(timer as unknown as { unref?: () => void }).unref?.()
+    })
+  }
+
+  private warn(message: string, error: unknown): void {
+    this.deps.host.logger.warn(message, {
+      sessionId: this.id,
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+
+  private invalidState(message: string): RuntimeError {
+    return new RuntimeError('INVALID_STATE', message)
+  }
+
+  private assertServiceAlive(): void {
+    if (this.deps.serviceDisposed()) {
+      throw this.invalidState(`runtime service is disposed; session ${this.id} is unavailable`)
+    }
+  }
+
+  private assertUsable(): void {
+    this.assertServiceAlive()
+    if (!canSubmitIn(this.sessionState)) {
+      throw this.invalidState(`session ${this.id} is ${this.sessionState}`)
+    }
+  }
+}

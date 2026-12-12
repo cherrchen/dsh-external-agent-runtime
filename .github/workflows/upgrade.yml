@@ -10,8 +10,8 @@
 # evidence that a release could be supported, never the authorization. Promoting
 # a release means a human edits SUPPORTED_DSH_RELEASES and peerDependencies and
 # lands it as a reviewed change — see docs/decisions/ADR-0001-dsh-compat-contract.md.
-# That is why the whole matrix runs under DSH_PLUGIN_SCAFFOLD_COMPAT=warn: the
-# runtime gate would otherwise (correctly) refuse to mount the plugin rows here.
+# That is why the whole matrix runs under DSH_EAR_COMPAT=warn: the runtime gate
+# would otherwise (correctly) refuse to mount the plugin rows here.
 name: Upgrade smoke
 
 on:
@@ -45,7 +45,7 @@ jobs:
       # The candidate is by definition not on the allowlist yet, so the gate is
       # asked to warn instead of refuse. This is the one supported use of the
       # variable; production deployments leave it unset.
-      DSH_PLUGIN_SCAFFOLD_COMPAT: warn
+      DSH_EAR_COMPAT: warn
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -53,7 +53,7 @@ jobs:
           version: 11.25.0
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version-file: .node-version
           cache: pnpm
 
       - name: Resolve the candidate release
@@ -91,13 +91,14 @@ jobs:
       - name: Report the tree under test
         run: node scripts/upgrade-dsh.mjs --print-installed
 
-      - run: pnpm lint
-      - run: pnpm typecheck
-      # Build first: tests/client-bundle.spec.ts asserts the BUILT browser
-      # artifact, and lib/ is not in Git.
-      - run: pnpm build
-      - run: pnpm test > vitest.log 2>&1
-      - run: pnpm smoke:compose
+      # The same gate list `pnpm verify:all` documents for a local upgrade
+      # probe — compat:check is deliberately absent (the candidate is not on
+      # the allowlist by definition; DSH_EAR_COMPAT=warn covers the mount).
+      - name: Full verification matrix
+        run: |
+          set -o pipefail
+          pnpm verify:all 2>&1 | tee verify-all.log
+        shell: bash
 
       - name: Upload the logs when a step failed
         if: failure()
@@ -105,7 +106,7 @@ jobs:
         with:
           name: upgrade-logs-${{ matrix.os }}
           path: |
-            vitest.log
+            verify-all.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -120,7 +121,7 @@ jobs:
             echo
             echo "This does NOT make it a supported release. To promote it:"
             echo
-            echo '1. add it to `SUPPORTED_DSH_RELEASES` in `src/compat/dsh-version.ts`;'
+            echo '1. add it to `SUPPORTED_DSH_RELEASES` in `packages/plugin/src/compat/dsh-version.ts`;'
             echo '2. widen every dsh `peerDependencies` range to the new allowlist;'
             echo '3. run `pnpm compat:check` and land it as a reviewed change.'
           } >> "$GITHUB_STEP_SUMMARY"

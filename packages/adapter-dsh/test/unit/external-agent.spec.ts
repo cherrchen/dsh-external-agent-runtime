@@ -1,0 +1,701 @@
+/**
+ * Unit tests for `ExternalAgent`: the plugin-owned DSH `Agent` driver.
+ * Covers the turn loop (inbox claim → turn/start + user/message → runtime
+ * submit → turn.ended → mapped turn/end), queueing, cancel, steering,
+ * unsupported surfaces, maintenance, and disposal — against the fake
+ * cordis/session/runtime surfaces in `test/support/fakes.ts`.
+ */
+
+import { describe, expect, it } from 'vitest'
+import { brandId, isRuntimeError, RuntimeError } from '@dsh-ear/contracts'
+import type { InputId, PermissionRequestId, TurnId } from '@dsh-ear/contracts'
+import type { SessionEventInput } from '@deepseek-ai/dsh-session'
+import {
+  createFakeCordisContext,
+  createFakeRuntimeHandle,
+  createFakeSession,
+  flush,
+  textMessage,
+  turnEndedEnvelope,
+} from '../support/fakes.ts'
+import { bindScopeParent, scopeParentOf } from '@deepseek-ai/dsh-scope'
+import { ExternalAgent } from '../../src/agent/external-agent.ts'
+import { SessionRecordWriter } from '../../src/persistence/plugin-records.ts'
+import { EXTERNAL_MODEL_PROVIDER } from '../../src/agent/model.ts'
+
+function harness(options: { lastTurn?: number; capabilities?: unknown } = {}) {
+  const host = createFakeCordisContext()
+  const { session, inboxState, appended } = createFakeSession('agent-test')
+  const runtime = createFakeRuntimeHandle()
+  if (options.capabilities !== undefined) {
+    runtime.capabilitiesValue = options.capabilities as never
+  }
+  const agent = new ExternalAgent({
+    hostCtx: host.ctx,
+    session,
+    runtime,
+    agentDefinitionId: 'def-1',
+    lastTurn: options.lastTurn ?? 0,
+    readInbox: () => inboxState,
+    records: new SessionRecordWriter(session),
+  })
+  return { host, session, inboxState, appended, runtime, agent }
+}
+
+function eventTypes(appended: readonly SessionEventInput[]): string[] {
+  return appended.map((input) => input[0] as string)
+}
+
+function turnEnds(appended: readonly SessionEventInput[]) {
+  return appended
+    .filter((input) => input[0] === 'turn/end')
+    .map((input) => input[1] as { turn: number; reason: { kind: string; reason?: unknown; error?: unknown } })
+}
+
+function permissionRequestFor(id: string) {
+  return {
+    id: brandId<PermissionRequestId>(id),
+    turnId: brandId<TurnId>('rt-turn-1'),
+    toolCall: { title: 'Run ls' } as never,
+    options: [
+      { optionId: 'allow-1', name: 'Allow once', kind: 'allow-once' },
+      { optionId: 'deny-1', name: 'Reject', kind: 'reject-once' },
+    ],
+  } as never
+}
+
+const STEERING_CAPS = {
+  session: { steering: { supported: true } },
+} as never
+
+describe('ExternalAgent turn driving', () => {
+  it('runs one turn: claim → turn/start + user/message → submit → turn/end', async () => {
+    const { appended, runtime, agent, inboxState } = harness()
+    const message = textMessage('hello harness')
+    agent.followup(message)
+    expect(agent.status).toBe('running')
+    await flush()
+
+    // The runtime saw exactly one queued submit with the text content.
+    expect(runtime.submits).toHaveLength(1)
+    expect(runtime.submits[0]?.options).toEqual({ mode: 'queue' })
+    expect(runtime.submits[0]?.content).toEqual([{ type: 'text', text: 'hello harness' }])
+
+    // Native log order: the admission splice, turn/start, the claim splice,
+    // user/message — and no turn/end yet (turn still open).
+    const types = eventTypes(appended)
+    expect(types).toEqual(['agent/inbox/spliced', 'turn/start', 'agent/inbox/spliced', 'user/message'])
+    expect(appended[1]?.[1]).toEqual({ turn: 1 })
+    expect(inboxState['next-turn']).toEqual([])
+
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await flush()
+
+    const ends = turnEnds(appended)
+    expect(ends).toEqual([{ turn: 1, reason: { kind: 'completed' } }])
+    expect(agent.status).toBe('idle')
+    await expect(agent.whenIdle()).resolves.toBeUndefined()
+  })
+
+  it('numbers turns after the boundary captured at construction', async () => {
+    const { appended, runtime, agent } = harness({ lastTurn: 4 })
+    agent.followup(textMessage('hi'))
+    await flush()
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await flush()
+    expect(appended.find((input) => input[0] === 'turn/start')?.[1]).toEqual({ turn: 5 })
+    expect(turnEnds(appended)[0]?.turn).toBe(5)
+  })
+
+  it('drains queued follow-ups as sequential turns', async () => {
+    const { appended, runtime, agent } = harness()
+    agent.followup(textMessage('first'))
+    await flush()
+    agent.followup(textMessage('second'))
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await flush()
+    // Second turn submitted after the first ended.
+    expect(runtime.submits).toHaveLength(2)
+    expect(runtime.submits[1]?.content).toEqual([{ type: 'text', text: 'second' }])
+    turnEndedEnvelope(runtime, 'rt-turn-2')
+    await flush()
+    const ends = turnEnds(appended)
+    expect(ends.map((end) => end.turn)).toEqual([1, 2])
+    expect(ends.every((end) => end.reason.kind === 'completed')).toBe(true)
+  })
+
+  it('maps a failed runtime outcome onto turn/end error with the failure code', async () => {
+    const { appended, runtime, agent } = harness()
+    agent.followup(textMessage('boom'))
+    await flush()
+    turnEndedEnvelope(runtime, 'rt-turn-1', {
+      kind: 'failed',
+      failure: { code: 'PROTOCOL_ERROR', message: 'wire broke' },
+    })
+    await flush()
+    expect(turnEnds(appended)[0]?.reason).toEqual({
+      kind: 'error',
+      error: { message: 'wire broke', code: 'PROTOCOL_ERROR' },
+    })
+  })
+
+  it('maps a refused outcome onto turn/end error REFUSED', async () => {
+    const { appended, runtime, agent } = harness()
+    agent.followup(textMessage('no'))
+    await flush()
+    turnEndedEnvelope(runtime, 'rt-turn-1', { kind: 'refused', reason: 'policy' })
+    await flush()
+    expect(turnEnds(appended)[0]?.reason).toEqual({
+      kind: 'error',
+      error: { message: 'policy', code: 'REFUSED' },
+    })
+  })
+
+  it('a rejected runtime submit closes the turn as an error', async () => {
+    const { appended, runtime, agent } = harness()
+    runtime.submitError = new Error('spawn failed')
+    agent.followup(textMessage('hi'))
+    await flush(6)
+    const ends = turnEnds(appended)
+    expect(ends).toHaveLength(1)
+    expect(ends[0]?.reason).toMatchObject({ kind: 'error' })
+    expect(agent.status).toBe('idle')
+  })
+
+  it('waits for runtime idle before claiming inbox work', async () => {
+    const { appended, runtime, agent } = harness()
+    runtime.state = 'running' // something else holds the harness
+    agent.followup(textMessage('queued'))
+    await flush(6)
+    expect(runtime.submits).toHaveLength(0)
+    expect(eventTypes(appended)).not.toContain('turn/start')
+    runtime.state = 'idle'
+    runtime.emit({ type: 'session.state', state: 'idle' })
+    await flush()
+    expect(runtime.submits).toHaveLength(1)
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await flush()
+    expect(turnEnds(appended)).toHaveLength(1)
+  })
+
+  it('exits the driver without claiming when the runtime is closed', async () => {
+    const { appended, runtime, agent } = harness()
+    runtime.state = 'closed'
+    agent.followup(textMessage('x'))
+    await flush(6)
+    expect(runtime.submits).toHaveLength(0)
+    expect(eventTypes(appended)).not.toContain('turn/start')
+    expect(agent.status).toBe('idle')
+  })
+
+  it('closes the turn as UNSUPPORTED when claimed input converts to nothing', async () => {
+    const { appended, runtime, agent } = harness()
+    agent.followup({ ...textMessage('placeholder'), content: [] })
+    await flush(6)
+    expect(runtime.submits).toHaveLength(0)
+    const ends = turnEnds(appended)
+    expect(ends).toHaveLength(1)
+    expect(ends[0]?.reason).toMatchObject({
+      kind: 'error',
+      error: { code: 'UNSUPPORTED', message: expect.stringContaining('empty continuation') },
+    })
+    expect(agent.status).toBe('idle')
+  })
+
+  it('preserves the runtime error code on turn/end', async () => {
+    const { appended, runtime, agent } = harness()
+    runtime.submitError = new RuntimeError('RUNTIME_FAILED', 'harness died')
+    agent.followup(textMessage('x'))
+    await flush(6)
+    expect(turnEnds(appended)[0]?.reason).toEqual({
+      kind: 'error',
+      error: { message: 'harness died', code: 'RUNTIME_FAILED' },
+    })
+  })
+
+  it('maps a non-Error submit failure to an UNKNOWN error reason', async () => {
+    const { appended, runtime, agent } = harness()
+    runtime.submitError = 'wire exploded' as never
+    agent.followup(textMessage('x'))
+    await flush(6)
+    expect(turnEnds(appended)[0]?.reason).toEqual({
+      kind: 'error',
+      error: { message: 'wire exploded', code: 'UNKNOWN' },
+    })
+  })
+})
+
+describe('ExternalAgent cancel', () => {
+  it('cancel during a turn records the cause and aborts the native turn', async () => {
+    const { appended, runtime, agent } = harness()
+    agent.followup(textMessage('work'))
+    await flush()
+    expect(runtime.state).toBe('running')
+    agent.cancel({ kind: 'user' })
+    expect(runtime.cancelCalls).toBe(1)
+    turnEndedEnvelope(runtime, 'rt-turn-1', { kind: 'cancelled' })
+    await flush()
+    expect(turnEnds(appended)[0]?.reason).toEqual({
+      kind: 'aborted',
+      reason: { kind: 'user' },
+    })
+  })
+
+  it('cancel with keepInbox preserves pending input', async () => {
+    const { inboxState, runtime, agent } = harness()
+    agent.followup(textMessage('running'))
+    await flush()
+    agent.followup(textMessage('waiting'))
+    agent.cancel({ kind: 'user' }, { keepInbox: true })
+    expect(inboxState['next-turn']).toHaveLength(1)
+    turnEndedEnvelope(runtime, 'rt-turn-1', { kind: 'cancelled' })
+    await flush()
+    // The preserved message starts its own turn afterwards.
+    expect(runtime.submits).toHaveLength(2)
+    turnEndedEnvelope(runtime, 'rt-turn-2')
+    await flush()
+  })
+
+  it('cancel without keepInbox discards pending input', async () => {
+    const { inboxState, runtime, agent } = harness()
+    agent.followup(textMessage('running'))
+    await flush()
+    agent.followup(textMessage('waiting'))
+    agent.cancel({ kind: 'user' })
+    expect(inboxState['next-turn']).toHaveLength(0)
+    turnEndedEnvelope(runtime, 'rt-turn-1', { kind: 'cancelled' })
+    await flush(6)
+    expect(runtime.submits).toHaveLength(1)
+  })
+
+  it('a second cancel during the same turn keeps the first cause', async () => {
+    const { appended, runtime, agent } = harness()
+    agent.followup(textMessage('work'))
+    await flush()
+    agent.cancel({ kind: 'user' })
+    agent.cancel({ kind: 'disposed' })
+    turnEndedEnvelope(runtime, 'rt-turn-1', { kind: 'cancelled' })
+    await flush()
+    expect(turnEnds(appended)[0]?.reason).toEqual({
+      kind: 'aborted',
+      reason: { kind: 'user' },
+    })
+  })
+
+  it('cancel aborts an in-flight maintenance task', async () => {
+    const { agent } = harness()
+    const task = agent.runMaintenance(
+      (signal) =>
+        new Promise<void>((resolve) => {
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        }),
+    )
+    agent.cancel({ kind: 'user' })
+    await task
+  })
+
+  it('warns when the runtime cancel call itself fails', async () => {
+    const { host, appended, runtime, agent } = harness()
+    agent.followup(textMessage('work'))
+    await flush()
+    runtime.cancel = async () => {
+      throw new Error('cancel wire broke')
+    }
+    agent.cancel({ kind: 'user' })
+    await flush()
+    expect(
+      host.logger.calls.some(
+        (call) => call.level === 'warn' && call.message.includes('runtime cancel failed'),
+      ),
+    ).toBe(true)
+    turnEndedEnvelope(runtime, 'rt-turn-1', { kind: 'cancelled' })
+    await flush()
+    expect(turnEnds(appended)).toHaveLength(1)
+  })
+
+  it('cancel after dispose is a no-op', async () => {
+    const { agent, runtime } = harness()
+    await agent.dispose()
+    agent.cancel({ kind: 'user' })
+    expect(runtime.cancelCalls).toBe(0)
+  })
+})
+
+describe('ExternalAgent steering and unsupported surfaces', () => {
+  it('steer throws UNSUPPORTED when the harness did not negotiate steering', () => {
+    const { agent } = harness()
+    try {
+      agent.steer(textMessage('hint'))
+      expect.unreachable('steer must throw')
+    } catch (error) {
+      expect(isRuntimeError(error, 'UNSUPPORTED')).toBe(true)
+    }
+  })
+
+  it('steer throws UNSUPPORTED with the negotiated reason', () => {
+    const { agent } = harness({
+      capabilities: { session: { steering: { supported: false, reason: 'no mid-turn input' } } },
+    })
+    try {
+      agent.steer(textMessage('hint'))
+      expect.unreachable('steer must throw')
+    } catch (error) {
+      expect(isRuntimeError(error, 'UNSUPPORTED')).toBe(true)
+      expect((error as Error).message).toContain('no mid-turn input')
+    }
+  })
+
+  it('steer parks input that the driver delivers into the running turn', async () => {
+    const { appended, runtime, agent } = harness({ capabilities: STEERING_CAPS })
+    agent.followup(textMessage('main'))
+    await flush()
+    expect(runtime.submits).toHaveLength(1)
+    agent.steer(textMessage('steer me'))
+    await flush(8)
+    // The steering message went out as a steer submit, not a new turn.
+    expect(runtime.submits).toHaveLength(2)
+    expect(runtime.submits[1]?.options).toEqual({ mode: 'steer' })
+    expect(runtime.submits[1]?.content).toEqual([{ type: 'text', text: 'steer me' }])
+    // Its user/message is recorded on the surface.
+    const userMessages = appended.filter((input) => input[0] === 'user/message')
+    expect(userMessages).toHaveLength(2)
+    // Only ONE turn exists.
+    expect(eventTypes(appended).filter((type) => type === 'turn/start')).toHaveLength(1)
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await flush()
+    expect(turnEnds(appended)).toHaveLength(1)
+  })
+
+  it('re-parks a steering message the runtime answers as queued', async () => {
+    const { runtime, agent } = harness({ capabilities: STEERING_CAPS })
+    let steerSubmits = 0
+    const original = runtime.submit
+    runtime.submit = async (content, options) => {
+      if (options?.mode === 'steer') {
+        steerSubmits += 1
+        runtime.submits.push({ content, options })
+        return steerSubmits === 1
+          ? { inputId: brandId<InputId>('in-queued'), disposition: 'queued' }
+          : { inputId: brandId<InputId>(`in-steer-${steerSubmits}`), disposition: 'steered' }
+      }
+      return original(content, options)
+    }
+    agent.followup(textMessage('main'))
+    await flush()
+    agent.steer(textMessage('parked steer'))
+    await flush(10)
+    // 'queued' parked the message back; the retry delivered it as steered.
+    expect(steerSubmits).toBe(2)
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await flush(6)
+  })
+
+  it('re-parks a steering message whose submit fails and warns', async () => {
+    const { host, runtime, agent } = harness({ capabilities: STEERING_CAPS })
+    let steerSubmits = 0
+    const original = runtime.submit
+    runtime.submit = async (content, options) => {
+      if (options?.mode === 'steer') {
+        steerSubmits += 1
+        if (steerSubmits === 1) throw new Error('steer wire broke')
+        return { inputId: brandId<InputId>('in-steer-2'), disposition: 'steered' }
+      }
+      return original(content, options)
+    }
+    agent.followup(textMessage('main'))
+    await flush()
+    agent.steer(textMessage('fragile steer'))
+    await flush(10)
+    expect(steerSubmits).toBe(2)
+    expect(
+      host.logger.calls.some(
+        (call) => call.level === 'warn' && call.message.includes('steering delivery failed'),
+      ),
+    ).toBe(true)
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await flush(6)
+  })
+
+  it('inject always throws UNSUPPORTED', () => {
+    const { agent } = harness()
+    try {
+      agent.inject(textMessage('ctx'))
+      expect.unreachable('inject must throw')
+    } catch (error) {
+      expect(isRuntimeError(error, 'UNSUPPORTED')).toBe(true)
+    }
+  })
+
+  it('send with wakeup=false parks without starting the driver', async () => {
+    const { inboxState, runtime, agent } = harness()
+    agent.send(textMessage('parked'), 'next-turn', false)
+    await flush()
+    expect(inboxState['next-turn']).toHaveLength(1)
+    expect(runtime.submits).toHaveLength(0)
+    // A later wakeup drains it.
+    agent.followup(textMessage('wake'))
+    await flush()
+    expect(runtime.submits.length).toBeGreaterThan(0)
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    turnEndedEnvelope(runtime, 'rt-turn-2')
+    await flush(6)
+  })
+})
+
+describe('ExternalAgent model, options and maintenance', () => {
+  it('exposes the frozen external options, an empty model selection and a refusing select', () => {
+    const { agent } = harness()
+    expect(agent.options).toEqual({ provider: EXTERNAL_MODEL_PROVIDER, model: 'def-1' })
+    expect(Object.isFrozen(agent.options)).toBe(true)
+    // current() must stay undefined: the controller resolves selections via
+    // ctx.llm and a fabricated provider would break image prompts.
+    expect(agent.model.current()).toBeUndefined()
+    try {
+      agent.model.select({ provider: 'p', model: 'm' })
+      expect.unreachable('select must throw')
+    } catch (error) {
+      expect(isRuntimeError(error, 'UNSUPPORTED')).toBe(true)
+    }
+  })
+
+  it('runMaintenance executes while idle and rejects during a turn', async () => {
+    const { agent, runtime } = harness()
+    await expect(agent.runMaintenance(async () => 'done')).resolves.toBe('done')
+    agent.followup(textMessage('busy'))
+    await flush()
+    expect(() => agent.runMaintenance(async () => 'nope')).toThrowError(/cannot run maintenance/)
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await flush()
+  })
+
+  it('emits agent/status transitions through the scoped dispatcher', async () => {
+    const { host, agent, runtime } = harness()
+    const statuses: string[] = []
+    host.ctx.on('agent/status', (payload: { status: string }) => {
+      statuses.push(payload.status)
+    })
+    agent.followup(textMessage('x'))
+    await flush()
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await flush()
+    expect(statuses).toEqual(['running', 'idle'])
+  })
+})
+
+describe('ExternalAgent preset-scope guard', () => {
+  it('pre-binds the agent scope parent so preset join/recompose fails closed', () => {
+    const { agent } = harness()
+    // The scope key is the agent itself (`createScope(hostCtx, this)`); the
+    // fake ctx cannot propagate the `kScope` tag through `extend`, so assert
+    // the binding on the key directly — on a real host `scopeOf(agent.ctx)`
+    // resolves to this same object.
+    const key = agent as unknown as object
+    // The private guard parent is already linked: a preset registry
+    // `join`/`bindScopeParent` on this key must throw instead of binding
+    // the session to a real preset generation.
+    expect(scopeParentOf(key)).toBeDefined()
+    expect(() => bindScopeParent(key, {})).toThrowError(/already bound/)
+  })
+})
+
+describe('ExternalAgent dispose', () => {
+  it('detaches the runtime, closes records and resolves idle waiters', async () => {
+    const { agent, runtime } = harness()
+    const idle = agent.whenIdle()
+    await agent.dispose()
+    await idle
+    expect(runtime.detached).toBe(1)
+    expect(runtime.closed).toBe(0) // detach keeps the binding active
+    expect(() => agent.followup(textMessage('late'))).toThrowError(/disposed/)
+    // Idempotent.
+    await agent.dispose()
+    expect(runtime.detached).toBe(1)
+  })
+
+  it('dispose during a running turn closes it aborted once the runtime reports turn.ended', async () => {
+    const { agent, runtime, appended } = harness()
+    agent.followup(textMessage('work'))
+    await flush()
+    expect(runtime.submits).toHaveLength(1)
+    // Dispose asks the runtime to cancel; a real runtime then reports
+    // `turn.ended` (cancelled/failed/completed — process exit included)
+    // before `detach()` runs. The driver must wait for that end rather than
+    // erroring out through the steering escape.
+    const disposing = agent.dispose()
+    turnEndedEnvelope(runtime, 'rt-turn-1', { kind: 'cancelled' })
+    await disposing
+    expect(runtime.detached).toBe(1)
+    // The open turn was closed as aborted with the disposed cause, never
+    // left dangling and never recorded as a spurious error.
+    const ends = turnEnds(appended)
+    expect(ends).toHaveLength(1)
+    expect(ends[0]?.reason).toEqual({ kind: 'aborted', reason: { kind: 'disposed' } })
+  })
+
+  it('dispose while waiting for runtime idle exits the driver cleanly', async () => {
+    const { runtime, agent } = harness()
+    runtime.state = 'running' // an external turn holds the harness
+    agent.followup(textMessage('queued'))
+    await flush(4)
+    await agent.dispose()
+    expect(runtime.detached).toBe(1)
+    expect(agent.status).toBe('idle')
+  })
+
+  it('warns but resolves when runtime detach fails during dispose', async () => {
+    const { host, agent, runtime } = harness()
+    runtime.detach = async () => {
+      throw new Error('detach wire broke')
+    }
+    await agent.dispose()
+    expect(
+      host.logger.calls.some(
+        (call) => call.level === 'warn' && call.message.includes('runtime detach failed'),
+      ),
+    ).toBe(true)
+  })
+})
+
+describe('ExternalAgent idle waiting and session state', () => {
+  it('whenIdle stays pending while a turn runs and resolves after it', async () => {
+    const { runtime, agent } = harness()
+    agent.followup(textMessage('work'))
+    await flush()
+    let settled = false
+    const idle = agent.whenIdle().then(() => {
+      settled = true
+    })
+    await flush()
+    expect(settled).toBe(false)
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await idle
+    expect(settled).toBe(true)
+  })
+
+  it('a maintenance task delays a woken driver until it settles', async () => {
+    const { runtime, agent } = harness()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const task = agent.runMaintenance(async () => {
+      await gate
+      return 'done'
+    })
+    agent.followup(textMessage('after maintenance'))
+    await flush(6)
+    // The driver woke for the inbox but parks on the maintenance task.
+    expect(runtime.submits).toHaveLength(0)
+    release()
+    await expect(task).resolves.toBe('done')
+    await flush(6)
+    expect(runtime.submits).toHaveLength(1)
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await flush(6)
+  })
+
+  it('a failed session.state cancels pending approvals; detach wakes idle waiters', async () => {
+    const { host, runtime, agent } = harness()
+    const responded: { id: string; outcome: unknown }[] = []
+    host.ctx.provide('approval', {
+      request: ({ signal }: { signal: AbortSignal }) =>
+        new Promise<string>((resolve) => {
+          signal.addEventListener('abort', () => resolve('cancelled'), { once: true })
+        }),
+    })
+    runtime.respondToPermission = (id, outcome) => {
+      responded.push({ id: String(id), outcome })
+    }
+    agent.followup(textMessage('work'))
+    await flush()
+    runtime.emit({ type: 'permission.requested', request: permissionRequestFor('perm-f') })
+    await flush(4)
+    runtime.emit({ type: 'session.state', state: 'failed' })
+    runtime.emit({ type: 'session.state', state: 'detached' })
+    await flush(8)
+    // The aborted ask still answers the runtime — fail closed, never silent.
+    expect(responded).toEqual([{ id: 'perm-f', outcome: { kind: 'cancelled' } }])
+    turnEndedEnvelope(runtime, 'rt-turn-1', { kind: 'cancelled' })
+    await flush(6)
+  })
+})
+
+describe('ExternalAgent approvals', () => {
+  it('routes permission.requested through ctx.approval and answers the offered option', async () => {
+    const { host, runtime, agent } = harness()
+    const requests: { agent: unknown; toolName: string; reason: string; signal: AbortSignal }[] = []
+    const responded: { id: string; outcome: unknown }[] = []
+    host.ctx.provide('approval', {
+      request: async (request: (typeof requests)[number]) => {
+        requests.push(request)
+        return 'allowed-once'
+      },
+    })
+    runtime.respondToPermission = (id, outcome) => {
+      responded.push({ id: String(id), outcome })
+    }
+    agent.followup(textMessage('work'))
+    await flush()
+    runtime.emit({ type: 'permission.requested', request: permissionRequestFor('perm-1') })
+    await flush(8)
+    expect(requests).toHaveLength(1)
+    expect(requests[0]?.agent).toBe(agent)
+    expect(requests[0]?.toolName).toBe('Run ls')
+    expect(requests[0]?.reason).toContain('def-1')
+    expect(responded).toEqual([{ id: 'perm-1', outcome: { kind: 'selected', optionId: 'allow-1' } }])
+    turnEndedEnvelope(runtime, 'rt-turn-1')
+    await flush(6)
+  })
+
+  it('fails closed with cancelled when no approval service is mounted', async () => {
+    const { host, runtime } = harness()
+    const responded: { id: string; outcome: unknown }[] = []
+    runtime.respondToPermission = (id, outcome) => {
+      responded.push({ id: String(id), outcome })
+    }
+    runtime.emit({ type: 'permission.requested', request: permissionRequestFor('perm-x') })
+    await flush(8)
+    expect(responded).toEqual([{ id: 'perm-x', outcome: { kind: 'cancelled' } }])
+    expect(
+      host.logger.calls.some((call) => call.level === 'warn' && call.message.includes('failed closed')),
+    ).toBe(true)
+  })
+
+  it('ignores replayed permission events', async () => {
+    const { runtime } = harness()
+    const responded: unknown[] = []
+    runtime.respondToPermission = (id, outcome) => {
+      responded.push({ id: String(id), outcome })
+    }
+    runtime.emit(
+      { type: 'permission.requested', request: permissionRequestFor('perm-replay') },
+      { replay: true },
+    )
+    await flush(6)
+    expect(responded).toHaveLength(0)
+  })
+
+  it('a harness-side permission.resolved withdraws the pending ask', async () => {
+    const { host, runtime } = harness()
+    const responded: unknown[] = []
+    host.ctx.provide('approval', {
+      request: ({ signal }: { signal: AbortSignal }) =>
+        new Promise<string>((resolve) => {
+          signal.addEventListener('abort', () => resolve('allowed-once'), { once: true })
+        }),
+    })
+    runtime.respondToPermission = (id, outcome) => {
+      responded.push({ id: String(id), outcome })
+    }
+    runtime.emit({ type: 'permission.requested', request: permissionRequestFor('perm-2') })
+    await flush(4)
+    runtime.emit({
+      type: 'permission.resolved',
+      requestId: brandId<PermissionRequestId>('perm-2'),
+      outcome: { kind: 'cancelled' },
+    })
+    await flush(8)
+    // The ask aborted but its late answer is suppressed: no respond lands.
+    expect(responded).toHaveLength(0)
+  })
+})

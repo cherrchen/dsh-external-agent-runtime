@@ -28,6 +28,7 @@
 
 - [plugin-development-workflow.md](./plugin-development-workflow.md) — 构建、测试、冒烟、运行时支持矩阵、上游耦合与升级流程。
 - [release-workflow.md](./release-workflow.md) — 发版流程：发版前的准备（发布状态文档与 CHANGELOG）、版本号变更脚本、tag 规范、npm 发布与 GitHub Release。
+- [security-audit.md](./security-audit.md) — M6 安全审计：威胁模型、信任边界、显式非目标、强制回归门禁到测试的映射、残留风险。
 
 ## 已确定的工具链事实
 

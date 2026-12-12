@@ -1,0 +1,74 @@
+[
+  {
+    "seq": 2,
+    "event": {
+      "type": "session.state",
+      "state": "running"
+    }
+  },
+  {
+    "seq": 3,
+    "event": {
+      "type": "turn.started",
+      "turnId": "turn-3",
+      "inputIds": [
+        "input-2"
+      ]
+    }
+  },
+  {
+    "seq": 4,
+    "event": {
+      "type": "message.delta",
+      "role": "assistant",
+      "content": {
+        "type": "text",
+        "text": "Hello"
+      },
+      "turnId": "turn-3"
+    }
+  },
+  {
+    "seq": 5,
+    "event": {
+      "type": "message.delta",
+      "role": "assistant",
+      "content": {
+        "type": "text",
+        "text": " world"
+      },
+      "turnId": "turn-3"
+    }
+  },
+  {
+    "seq": 6,
+    "event": {
+      "type": "turn.ended",
+      "turnId": "turn-3",
+      "outcome": {
+        "kind": "completed"
+      }
+    }
+  },
+  {
+    "seq": 7,
+    "event": {
+      "type": "session.state",
+      "state": "idle"
+    }
+  },
+  {
+    "seq": 8,
+    "event": {
+      "type": "session.state",
+      "state": "closing"
+    }
+  },
+  {
+    "seq": 9,
+    "event": {
+      "type": "session.state",
+      "state": "closed"
+    }
+  }
+]

@@ -1,0 +1,62 @@
+/**
+ * The client-visible projection value of one external-agent session.
+ *
+ * This is the WIRE shape of the `externalAgentRuntime` session projection:
+ * a pure-JSON fold of the plugin's own `plugin:dsh-ear/*`
+ * session records plus the native approval audit pair. It exists so the
+ * browser can tell an external session apart from a native one and render
+ * runtime-owned state (status, config options, pending asks) without any
+ * fabricated native events.
+ *
+ * @module @dsh-ear/contracts/projection
+ */
+
+import type { AgentCapabilities } from './capabilities.ts'
+import type { AvailableCommand, ConfigOption, ReportedUsage } from './events.ts'
+import type { RuntimeFailure } from './errors.ts'
+import type { SessionState, TurnOutcome } from './session.ts'
+
+/** One harness permission request still awaiting a host answer. */
+export interface ExternalPendingPermission {
+  /** The harness-assigned request id (`permission.resolved` retires it). */
+  readonly id: string
+  /** Runtime turn the request belongs to, when the harness reported one. */
+  readonly turnId?: string
+  /** Display title of the tool call being approved, when reported. */
+  readonly toolName?: string
+}
+
+/**
+ * Whole current value of the `externalAgentRuntime` projection for one
+ * session. `isExternal` is the ownership marker: it flips true when the
+ * durable `plugin:.../binding` record is folded, which also makes native
+ * forks of external sessions recognizable.
+ */
+export interface ExternalAgentRuntimeProjection {
+  /** Whether this session is driven by an external harness. */
+  readonly isExternal: boolean
+  /** Configured agent definition id, once the binding record is known. */
+  readonly agentDefinitionId?: string
+  /** Durable binding lifecycle (`active` | `closed` | `unrecoverable`). */
+  readonly bindingStatus?: string
+  /** Latest `session.state` reported by the runtime, when attached. */
+  readonly runtimeState?: SessionState
+  /** Failure facts of the latest failed/closed runtime state. */
+  readonly runtimeFailure?: RuntimeFailure
+  /** Capabilities negotiated at the last attach, when reported. */
+  readonly capabilities?: AgentCapabilities
+  /** Latest `config.updated` option list (runtime-owned model/mode/effort). */
+  readonly configOptions: readonly ConfigOption[]
+  /** Latest `commands.updated` slash-command list. */
+  readonly commands: readonly AvailableCommand[]
+  /** Permission requests reported but not yet resolved. */
+  readonly pendingPermissions: readonly ExternalPendingPermission[]
+  /** `approval/asked` ids without their `approval/decided` yet. */
+  readonly pendingApprovals: readonly string[]
+  /** Outcome of the most recent runtime `turn.ended`. */
+  readonly lastTurnOutcome?: TurnOutcome
+  /** Latest `session.info` title, when the harness reported one. */
+  readonly title?: string
+  /** Latest `usage.reported` figures, exactly as the harness sent them. */
+  readonly usage?: ReportedUsage
+}

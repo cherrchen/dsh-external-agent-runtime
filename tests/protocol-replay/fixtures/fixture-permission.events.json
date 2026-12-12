@@ -1,0 +1,104 @@
+[
+  {
+    "seq": 2,
+    "event": {
+      "type": "session.state",
+      "state": "running"
+    }
+  },
+  {
+    "seq": 3,
+    "event": {
+      "type": "turn.started",
+      "turnId": "turn-3",
+      "inputIds": [
+        "input-2"
+      ]
+    }
+  },
+  {
+    "seq": 4,
+    "event": {
+      "type": "permission.requested",
+      "request": {
+        "id": "perm-4",
+        "turnId": "turn-3",
+        "toolCall": {
+          "id": "tc-perm",
+          "title": "Fixture tool",
+          "kind": "execute",
+          "status": "pending",
+          "origin": "harness-native",
+          "content": [],
+          "locations": []
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow-once"
+          },
+          {
+            "optionId": "deny",
+            "name": "Deny",
+            "kind": "reject-once"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "seq": 5,
+    "event": {
+      "type": "permission.resolved",
+      "requestId": "perm-4",
+      "outcome": {
+        "kind": "selected",
+        "optionId": "allow"
+      }
+    }
+  },
+  {
+    "seq": 6,
+    "event": {
+      "type": "message.delta",
+      "role": "assistant",
+      "content": {
+        "type": "text",
+        "text": "allowed"
+      },
+      "turnId": "turn-3"
+    }
+  },
+  {
+    "seq": 7,
+    "event": {
+      "type": "turn.ended",
+      "turnId": "turn-3",
+      "outcome": {
+        "kind": "completed"
+      }
+    }
+  },
+  {
+    "seq": 8,
+    "event": {
+      "type": "session.state",
+      "state": "idle"
+    }
+  },
+  {
+    "seq": 9,
+    "event": {
+      "type": "session.state",
+      "state": "closing"
+    }
+  },
+  {
+    "seq": 10,
+    "event": {
+      "type": "session.state",
+      "state": "closed"
+    }
+  }
+]

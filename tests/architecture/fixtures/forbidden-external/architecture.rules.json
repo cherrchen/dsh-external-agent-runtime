@@ -1,0 +1,8 @@
+{
+  "packages": {
+    "@dsh-ear/contracts": {
+      "allowedWorkspaceDeps": [],
+      "forbiddenExternalPrefixes": ["@deepseek-ai/", "node:child_process", "node:net", "node:http"]
+    }
+  }
+}

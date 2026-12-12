@@ -1,0 +1,342 @@
+/**
+ * The ONE module allowed to call `appendPluginRecord` (ADR-0007 restricted
+ * dependency). Every external-harness observation the DSH integration wants
+ * durable-but-non-authoritative lives here as a `plugin:`-namespaced record.
+ *
+ * Readers must tolerate missing records and unknown payload shapes: the
+ * binding authority is the plugin's own storage domain, never the session
+ * log. Replayed runtime events (`envelope.replay === true`) are NOT recorded
+ * — the DSH log already holds that history from the original attach.
+ *
+ * Delta coalescing: consecutive `message.delta` / `reasoning.delta` events
+ * whose content is a single text block and that share (type, turnId,
+ * messageId, role) merge into one record whose text accumulates. The pending
+ * delta flushes on a merge-key change, any non-delta record, `endTurn()`,
+ * `flush()`, `close()`, or after {@link DELTA_FLUSH_MS} without new deltas —
+ * so a token stream costs a handful of records, not one per token.
+ */
+
+import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import type { Session } from '@deepseek-ai/dsh-session'
+import { randomUUID } from 'node:crypto'
+import type {
+  AgentCapabilities,
+  ConfigOption,
+  RuntimeBinding,
+  RuntimeEvent,
+  RuntimeEventEnvelope,
+} from '@dsh-ear/contracts'
+
+declare module '@deepseek-ai/dsh-session' {
+  interface PluginRecordMap {
+    /** Coalesced or point-in-time external output: deltas, tool calls, plans. */
+    'plugin:dsh-ear/output': ExternalAgentRecord
+    /** The runtime's own turn outcome detail, recorded beside the native turn/end. */
+    'plugin:dsh-ear/turn': ExternalAgentRecord
+    /** Permission request lifecycle as reported by the harness. */
+    'plugin:dsh-ear/permission': ExternalAgentRecord
+    /** Session-level facts: config options, commands, info, usage, extensions. */
+    'plugin:dsh-ear/session': ExternalAgentRecord
+    /** Latest `session.state` reported by the runtime. */
+    'plugin:dsh-ear/status': ExternalAgentRecord
+    /** Capabilities negotiated at the most recent attach. */
+    'plugin:dsh-ear/capabilities': ExternalCapabilitiesRecord
+    /**
+     * The durable external-ownership marker, written once right after the
+     * creation/resume transaction publishes the agent. Because fork seeds
+     * copy the source prefix verbatim, this record is what lets the creation
+     * veto recognize a native fork of an external session — the child id
+     * itself has no binding.
+     */
+    'plugin:dsh-ear/binding': ExternalBindingRecord
+  }
+}
+
+/**
+ * One recorded runtime event. `event` is the contracts {@link RuntimeEvent}
+ * verbatim (JSON-safe by construction); delta records carry the merged event
+ * with concatenated text.
+ *
+ * `stream` identifies one uninterrupted delta run: every coalesced delta
+ * record belonging to the same text/reasoning stream carries the same value,
+ * so readers can fold the run back into a single message even though the
+ * writer flushed it as several records. A mapped non-delta record, a merge-key
+ * change, or a turn end starts a new stream. Absent on non-delta records.
+ */
+export interface ExternalAgentRecord {
+  readonly event: RuntimeEvent
+  readonly stream?: string
+}
+
+/** The capability snapshot carried by the capabilities record. */
+export interface ExternalCapabilitiesRecord {
+  readonly capabilities: AgentCapabilities
+}
+
+/**
+ * The binding snapshot carried by the ownership marker. Ids are plain
+ * strings (the branded contract ids stringify losslessly); the plugin's
+ * binding store remains the authority — this record only proves "the log
+ * this prefix came from belonged to an external session".
+ */
+export interface ExternalBindingRecord {
+  readonly binding: {
+    readonly sessionId: string
+    readonly runtimeId: string
+    readonly agentDefinitionId: string
+    readonly externalSessionId?: string
+    readonly resumeStrategy: string
+    readonly status: string
+    readonly revision: number
+  }
+}
+
+const RECORD_TYPE = {
+  output: 'plugin:dsh-ear/output',
+  turn: 'plugin:dsh-ear/turn',
+  permission: 'plugin:dsh-ear/permission',
+  session: 'plugin:dsh-ear/session',
+  status: 'plugin:dsh-ear/status',
+  capabilities: 'plugin:dsh-ear/capabilities',
+  binding: 'plugin:dsh-ear/binding',
+} as const
+
+type RecordType = (typeof RECORD_TYPE)[keyof typeof RECORD_TYPE]
+
+/** Flush window for coalesced deltas. */
+export const DELTA_FLUSH_MS = 250
+
+type DeltaEvent = Extract<RuntimeEvent, { type: 'message.delta' | 'reasoning.delta' }>
+
+/** Text carried by one delta event, or `undefined` for non-text events. */
+function deltaText(event: RuntimeEvent): string | undefined {
+  if (event.type !== 'message.delta' && event.type !== 'reasoning.delta') return undefined
+  return event.content.type === 'text' ? event.content.text : undefined
+}
+
+interface PendingDelta {
+  readonly mergeKey: string
+  readonly recordType: RecordType
+  readonly stream: string
+  event: RuntimeEvent
+  timer: ReturnType<typeof setTimeout>
+}
+
+function isTextDelta(event: RuntimeEvent): event is DeltaEvent {
+  return deltaText(event) !== undefined
+}
+
+function deltaMergeKey(event: DeltaEvent): string {
+  return [
+    event.type,
+    event.turnId ?? '',
+    event.messageId ?? '',
+    event.type === 'message.delta' ? event.role : '',
+  ].join('')
+}
+
+function withMergedText(event: DeltaEvent, text: string): RuntimeEvent {
+  return { ...event, content: { type: 'text', text } }
+}
+
+function recordTypeFor(event: RuntimeEvent): RecordType | undefined {
+  switch (event.type) {
+    case 'message.delta':
+    case 'reasoning.delta':
+    case 'tool.observed':
+    case 'plan.updated':
+      return RECORD_TYPE.output
+    case 'turn.ended':
+      return RECORD_TYPE.turn
+    case 'permission.requested':
+    case 'permission.resolved':
+      return RECORD_TYPE.permission
+    case 'config.updated':
+    case 'commands.updated':
+    case 'session.info':
+    case 'usage.reported':
+    case 'extension':
+      return RECORD_TYPE.session
+    case 'session.state':
+      return RECORD_TYPE.status
+    // turn.started duplicates the native turn/start fact.
+    default:
+      return undefined
+  }
+}
+
+/**
+ * Per-session plugin-record writer. One instance per live ExternalAgent;
+ * `close()` flushes the pending delta and stops the timer.
+ */
+export class SessionRecordWriter {
+  private pending: PendingDelta | undefined
+  private closed = false
+  /** Merge key of the currently open delta stream; `undefined` between runs. */
+  private streamKey: string | undefined
+  private streamId = ''
+  private streamSeq = 0
+  private readonly instanceId = randomUUID()
+  private lastCapabilitiesJson: string | undefined
+  private lastConfigOptionsJson: string | undefined
+
+  constructor(
+    private readonly session: Session,
+    private readonly flushMs: number = DELTA_FLUSH_MS,
+  ) {}
+
+  /**
+   * Record one delivered runtime event. Replay envelopes and unmapped types
+   * are ignored; everything else lands as a `plugin:` record. A mapped
+   * non-delta record ends the open delta stream.
+   */
+  write(envelope: RuntimeEventEnvelope): void {
+    if (this.closed || envelope.replay === true) return
+    const event = envelope.event
+    const recordType = recordTypeFor(event)
+    if (recordType === undefined) return
+    if (isTextDelta(event)) {
+      this.writeDelta(recordType, event)
+      return
+    }
+    this.flushPending()
+    this.streamKey = undefined
+    this.append(recordType, event)
+  }
+
+  /** Flush any pending delta and close the open delta stream; called when a runtime turn ends. */
+  endTurn(): void {
+    this.flushPending()
+    this.streamKey = undefined
+  }
+
+  /** Flush pending state without closing; safe to call repeatedly. */
+  flush(): void {
+    this.flushPending()
+  }
+
+  /** Flush and stop; idempotent. */
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    this.flushPending()
+  }
+
+  /**
+   * Write the durable external-ownership marker. Called once by the
+   * lifecycle transaction after `agents.announce` completes (plugin records
+   * require a finished creation announcement). Best-effort like every
+   * record: a rejected append is contained — the binding store stays the
+   * authority, the marker only travels into fork seeds.
+   */
+  markBound(binding: RuntimeBinding): void {
+    if (this.closed) return
+    try {
+      appendPluginRecord(this.session, RECORD_TYPE.binding, {
+        binding: {
+          sessionId: String(binding.sessionId),
+          runtimeId: String(binding.runtimeId),
+          agentDefinitionId: String(binding.agentDefinitionId),
+          ...(binding.externalSessionId === undefined
+            ? {}
+            : { externalSessionId: String(binding.externalSessionId) }),
+          resumeStrategy: binding.resumeStrategy,
+          status: binding.status,
+          revision: binding.revision,
+        },
+      })
+    } catch {
+      // Contained: the marker is a durable hint, never a gate.
+    }
+  }
+
+  /**
+   * Record the config options advertised at attach. Eager attach resolves
+   * before the agent subscribes, so the `config.updated` runtime event never
+   * reaches this writer — the lifecycle publishes the snapshot once the
+   * session accepts records (same honesty rule as capabilities: only when
+   * the value changes). Lazy attach instead emits the event itself.
+   */
+  writeConfigOptions(options: readonly ConfigOption[]): void {
+    if (this.closed) return
+    const json = JSON.stringify(options)
+    if (json === this.lastConfigOptionsJson) return
+    this.lastConfigOptionsJson = json
+    try {
+      appendPluginRecord(this.session, RECORD_TYPE.session, {
+        event: { type: 'config.updated', options: [...options] },
+      })
+    } catch {
+      // Contained like every record: config options are a durable hint.
+    }
+  }
+
+  /**
+   * Record the capability set negotiated at the current attach. Written only
+   * when the value actually changes (lazy attach negotiates after the agent
+   * exists, so the first `session.state` of a fresh attach is the trigger).
+   */
+  writeCapabilities(capabilities: AgentCapabilities): void {
+    if (this.closed) return
+    const json = JSON.stringify(capabilities)
+    if (json === this.lastCapabilitiesJson) return
+    this.lastCapabilitiesJson = json
+    try {
+      appendPluginRecord(this.session, RECORD_TYPE.capabilities, { capabilities })
+    } catch {
+      // Contained like every record: capabilities are a durable hint.
+    }
+  }
+
+  private writeDelta(recordType: RecordType, event: DeltaEvent): void {
+    const mergeKey = deltaMergeKey(event)
+    const pending = this.pending
+    if (pending !== undefined && pending.mergeKey === mergeKey && pending.recordType === recordType) {
+      clearTimeout(pending.timer)
+      const accumulated = (deltaText(pending.event) ?? '') + (deltaText(event) ?? '')
+      pending.event = withMergedText(event, accumulated)
+      pending.timer = this.armTimer(pending)
+      return
+    }
+    this.flushPending()
+    if (this.streamKey !== mergeKey) {
+      this.streamKey = mergeKey
+      this.streamId = `${this.instanceId}:${++this.streamSeq}`
+    }
+    const created = {
+      mergeKey,
+      recordType,
+      stream: this.streamId,
+      event,
+      timer: undefined as unknown as ReturnType<typeof setTimeout>,
+    }
+    created.timer = this.armTimer(created)
+    this.pending = created
+  }
+
+  private armTimer(pending: PendingDelta): ReturnType<typeof setTimeout> {
+    const timer = setTimeout(() => {
+      if (this.pending === pending) this.flushPending()
+    }, this.flushMs)
+    timer.unref?.()
+    return timer
+  }
+
+  private flushPending(): void {
+    const pending = this.pending
+    if (pending === undefined) return
+    this.pending = undefined
+    clearTimeout(pending.timer)
+    this.append(pending.recordType, pending.event, pending.stream)
+  }
+
+  private append(recordType: RecordType, event: RuntimeEvent, stream?: string): void {
+    // Records are best-effort durable hints; a rejected append (e.g. session
+    // already detached during teardown) must not break the event pipeline.
+    try {
+      appendPluginRecord(this.session, recordType, stream === undefined ? { event } : { event, stream })
+    } catch {
+      // Contained: plugin records never gate the driver or the runtime.
+    }
+  }
+}

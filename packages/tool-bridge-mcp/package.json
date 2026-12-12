@@ -1,0 +1,28 @@
+{
+  "name": "@dsh-ear/tool-bridge-mcp",
+  "description": "MCP tool-exposure bridge for the DSH External Agent Runtime Framework: session-scoped Streamable HTTP and stdio-proxy MCP endpoints implementing the ToolExposurePort (AD-06)",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "bin"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@dsh-ear/contracts": "workspace:*",
+    "@dsh-ear/core": "workspace:*",
+    "@modelcontextprotocol/server": "2.4.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@types/node": "24.19.4",
+    "typescript": "^6.0.3"
+  },
+  "license": "MIT"
+}

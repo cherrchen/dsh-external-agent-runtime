@@ -5,18 +5,23 @@
     "builtin": true
   },
   "ignorePatterns": [
-    "lib/**",
-    "node_modules/**",
-    "**/*.config.ts"
+    "**/lib/**",
+    "**/node_modules/**",
+    "coverage/**",
+    "**/*.config.ts",
+    "tests/**/fixtures/**"
   ],
   "overrides": [
     {
       "files": [
-        "src/**/*.ts",
-        "src/**/*.tsx",
+        "packages/*/src/**/*.ts",
+        "packages/*/src/**/*.tsx",
+        "packages/*/test/**/*.ts",
+        "packages/*/test/**/*.tsx",
         "tests/**/*.ts",
         "tests/**/*.tsx",
-        "scripts/**/*.mjs"
+        "scripts/**/*.mjs",
+        "examples/**/*.js"
       ],
       "rules": {
         "no-var": "error",

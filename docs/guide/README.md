@@ -15,6 +15,13 @@
 - [各安装来源的差异](#各安装来源的差异)
 - [如何把它变成你的插件](#如何把它变成你的插件)
 
+外部 Agent 指南：
+
+- [安装与配置](./installation.md)：`dsh plugin add` 安装、版本门禁、`agents[]` 配置示例（含未验证候选标注）与安装后验证。
+- [使用外部 Agent](./using-external-agents.md)：创建外部会话、原生审批、运行时配置项与已知限制。
+- [工具贡献指南](./tool-contribution.md)：其他 cordis 插件如何向外部 Agent 会话贡献工具（register → attach → grant，经 MCP 端点调用）。
+- [插件开发者指南](./plugin-developer.md)：消费 `ctx.externalAgentRuntime` / `ctx.externalAgentDsh`、Tool Contribution API、生命周期与错误码约定；可运行示例见 [`examples/tool-contributor/`](../../examples/tool-contributor/)。
+
 ## 支持矩阵为什么是精确版本清单
 
 本插件的宿主半部与浏览器半部都要在上游**没有 semver 承诺**的接缝上工作：客户端槽位名、Connection 通道、组合行的挂载语义。所以 `peerDependencies` 只列真正跑过全套验证的版本，启动时也会再查一遍：宿主的版本不在清单上，或者若干个 `@deepseek-ai/dsh-*` 混装了不同版本，那么被门禁的服务行**不启动**，组合退化成“没装这个插件”，并打印一条说明。诊断办法见[故障排查](../troubleshooting/unsupported-dsh-release.md)，理由见 [ADR-0001](../decisions/ADR-0001-dsh-compat-contract.md)。
@@ -36,3 +43,8 @@
 本仓库是模板。派生项目的第一步不是写功能，而是完成 README「把它变成你的插件」表格里的重命名，并调整 `src/compat/dsh-version.ts` 的包清单。完成后再实现 `src/service.ts` 与 `src/client/index.ts`。
 
 不要删除三行 patch 结构中的任何一行：门禁行保证未验证宿主上插件不启动，client 锚点行保证浏览器能发现 `dsh.client` 声明。
+
+## 相关指南
+
+- [使用外部 Agent](./using-external-agents.md)：面向 DSH 使用者——配置 agents、创建会话、审批与配置语义、限制与排障（中文）。
+- [工具贡献指南](./tool-contribution.md)：其他 cordis 插件如何向外部 Agent 会话贡献工具（register → attach → grant，经 MCP 端点调用）。

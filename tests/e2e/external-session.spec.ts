@@ -1,0 +1,458 @@
+/**
+ * Browser E2E lane — real DSH `web` profile + real Chromium.
+ *
+ * One host boot shared by every scenario (sequential, `workers: 1`):
+ *
+ * 1. create external session through the hero/sidebar entry, send a prompt,
+ *    and assert the streamed turn renders every plugin node kind —
+ *    assistant message, harness-reported reasoning, plan card, tool card
+ *    with diff + terminal reference — inside the native conversation UI;
+ * 2. change a runtime config option through the dock notice's Settings
+ *    entry (the header badge shares the same modal once the Session is
+ *    non-blank) and prove it reached the harness (fixture session store)
+ *    and came back through the projection; the native model picker stays
+ *    visible but offers no selectable model for an external session;
+ * 3. reload the page and prove history replays the identical chat nodes;
+ * 4. route a harness permission request through the native ApprovalPanel —
+ *    approve maps to the offered `allow_once` option, reject to
+ *    `reject_once` (never the `*_always` variants);
+ * 5. stop a slow turn and assert the cancelled notice renders;
+ * 6. a native session coexists in the same workspace list;
+ * 7. restart the host process and prove the external session reopens and
+ *    continues (persistence + lazy resume).
+ *
+ * Screenshots land under `artifacts/e2e/<date>/` (gitignored).
+ */
+
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { expect, test, type Page } from '@playwright/test'
+import {
+  agentYaml,
+  bootWebHost,
+  buildOverlay,
+  createWorkspace,
+  dismissBlockingDialogs,
+  dismissFirstRun,
+  dshRuntimeLib,
+  E2E_OVERLAY_TAIL,
+  FIXTURE_REL,
+  openApp,
+  prepareScratchHome,
+  readFixtureStore,
+  shot,
+  writeJsonArtifact,
+  writeOverlay,
+  type BootedHost,
+  type DshRuntimeLib,
+} from './support.ts'
+
+let lib: DshRuntimeLib
+let home = ''
+let workdir = ''
+let fixtureAgent = ''
+let host: BootedHost | undefined
+let overlayPath = ''
+
+/** Chat-node snapshot: kind + key pairs, stable across reload/restart. */
+async function chatNodeSnapshot(page: Page): Promise<{ kind: string | null; key: string | null }[]> {
+  return page.evaluate(() =>
+    [...document.querySelectorAll('[data-chat-node-key]')].map((el) => ({
+      kind: el.getAttribute('data-chat-flow-kind'),
+      key: el.getAttribute('data-chat-node-key'),
+    })),
+  )
+}
+
+/**
+ * Create an external session through the sidebar entry + dialog.
+ *
+ * Waits on the composer-dock notice, not the header badge: a fresh Session
+ * is "blank" until its first `turn/start`, and the native header hides all
+ * chrome (including `conversation.session.header.actions`) while blank —
+ * the dock renders for external sessions regardless.
+ */
+async function createExternalViaUi(page: Page, agentId: string): Promise<void> {
+  await dismissBlockingDialogs(page, 12)
+  // The sidebar "New external session" footer entry works from anywhere.
+  const entry = page.getByRole('button', { name: 'New external session' }).last()
+  await entry.click({ timeout: 15_000 })
+  const dialog = page.getByRole('dialog').last()
+  await dialog.waitFor({ state: 'visible', timeout: 10_000 })
+  await dialog.locator('select').first().selectOption(agentId)
+  await dialog.locator('input[placeholder="/path/to/workspace"]').fill(workdir)
+  await dialog.getByRole('button', { name: 'Create', exact: true }).click()
+  try {
+    await page
+      .locator('[data-external-runtime-notice]')
+      .first()
+      .waitFor({ state: 'visible', timeout: 20_000 })
+  } catch (error) {
+    console.log('=== create failed; page state ===')
+    console.log((await page.locator('body').innerText()).slice(0, 3000))
+    console.log('open dialogs:', await page.getByRole('dialog').count())
+    for (const d of await page.getByRole('dialog').all()) {
+      console.log('dialog text:', (await d.innerText().catch(() => '')).slice(0, 400))
+    }
+    throw error
+  }
+  await page.waitForTimeout(800)
+}
+
+/** Type a prompt into the composer and send it. */
+async function sendPrompt(page: Page, text: string): Promise<void> {
+  await dismissBlockingDialogs(page, 12)
+  const composer = page.locator('[role="textbox"]').first()
+  await composer.click()
+  await page.keyboard.type(text)
+  await page.getByRole('button', { name: 'Send message' }).click()
+}
+
+/**
+ * Expand the folded disclosures so member nodes become visible. Two
+ * nested layers exist: the `turn-process` seat button (mounts only once
+ * the Turn is closed) and each `[data-step-process]` group header, whose
+ * body carries `hidden` while collapsed.
+ */
+async function expandTurnProcess(page: Page): Promise<void> {
+  const button = page.locator('[data-chat-flow-kind="turn-process"] button').first()
+  await button.waitFor({ state: 'visible', timeout: 20_000 }).catch(() => {})
+  if (await button.isVisible().catch(() => false)) {
+    if ((await button.getAttribute('data-open')) === null) {
+      await button.click()
+      await page.waitForTimeout(600)
+    }
+  }
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const collapsed = page.locator('[data-step-process] button[aria-expanded="false"]').first()
+    if ((await collapsed.count()) === 0) return
+    await collapsed.click().catch(() => {})
+    await page.waitForTimeout(500)
+  }
+}
+
+/**
+ * Open a session from the sidebar Sessions tree. Session rows are
+ * `treeitem`s (not buttons/links), and the workspace node may start
+ * collapsed in a fresh browser context — expand it when the row is absent.
+ */
+async function openSessionFromSidebar(page: Page, title: string): Promise<void> {
+  // Match on the treeitem's accessible name — `hasText` would also hit the
+  // workspace ancestor whose subtree contains the session title.
+  const row = page.getByRole('treeitem', { name: new RegExp(title) }).first()
+  await row.waitFor({ state: 'visible', timeout: 10_000 }).catch(async () => {
+    const workspace = page.getByRole('treeitem', { name: 'work', exact: true }).first()
+    if ((await workspace.count()) > 0 && (await workspace.getAttribute('aria-expanded')) !== 'true') {
+      await workspace.click().catch(() => {})
+    }
+    await row.waitFor({ state: 'visible', timeout: 15_000 })
+  })
+  await row.click({ timeout: 15_000 })
+}
+
+test.describe.configure({ mode: 'serial' })
+
+test.beforeAll(async () => {
+  lib = await dshRuntimeLib()
+  home = await prepareScratchHome(`e2e-${process.pid}`)
+  workdir = join(home, 'work')
+  mkdirSync(workdir, { recursive: true })
+  fixtureAgent = join(lib.REPO_ROOT, FIXTURE_REL)
+  process.env.DSH_TELEMETRY_DISABLED = '1'
+  overlayPath = writeOverlay(
+    home,
+    'ear-e2e.overlay.yml',
+    buildOverlay([
+      agentYaml(home, fixtureAgent, 'e2e-main', 'rich,resume,config-categories,modes', 'e2e-main'),
+      agentYaml(home, fixtureAgent, 'e2e-perm', 'permission-full,resume', 'e2e-perm'),
+      agentYaml(home, fixtureAgent, 'e2e-slow', 'slow,cancel-honor,resume', 'e2e-slow'),
+    ]) + E2E_OVERLAY_TAIL,
+  )
+  const installCode = await lib.installPluginProfile('web', home)
+  expect(installCode).toBe(0)
+  host = await bootWebHost({ home, overlayPath, workdir })
+})
+
+test.afterAll(async () => {
+  await host?.shutdown.shutdown(0).catch(() => {})
+})
+
+test('rich turn renders every external node kind', async ({ page }) => {
+  test.setTimeout(300_000)
+  const consoleLines: string[] = []
+  page.on('console', (msg) => {
+    if (msg.type() === 'error' || msg.type() === 'warning') {
+      consoleLines.push(`[${msg.type()}] ${msg.text().slice(0, 300)}`)
+    }
+  })
+  page.on('pageerror', (error) => consoleLines.push(`[pageerror] ${String(error).slice(0, 300)}`))
+  await openApp(page, host!)
+  await dismissFirstRun(page)
+  await createWorkspace(page, workdir)
+
+  await createExternalViaUi(page, 'e2e-main')
+  await shot(page, 'e2e-01-created')
+
+  // Composer-dock notice renders immediately; the header badge only mounts
+  // once the first turn clears the Session's native blank state.
+  await expect(page.locator('[data-external-runtime-notice]').first()).toBeVisible()
+
+  await sendPrompt(page, 'run the rich scenario')
+  // The final streamed chunk proves the turn completed end-to-end.
+  await expect(
+    page.locator('[data-chat-flow-kind="external-message"]').filter({ hasText: 'stays green' }).first(),
+  ).toBeVisible({ timeout: 30_000 })
+  await expect(page.locator('[data-external-session-badge]').first()).toBeVisible({ timeout: 15_000 })
+  await shot(page, 'e2e-02-rich-turn')
+
+  // Assistant message node carries the streamed reply.
+  const message = page.locator('[data-chat-flow-kind="external-message"]').first()
+  await expect(message).toContainText('Updated src/app.ts')
+
+  // Reasoning / plan / tool fold into the collapsed turn-process row.
+  await expandTurnProcess(page)
+  const reasoning = page.locator('[data-chat-flow-kind="external-reasoning"]').first()
+  if (!(await reasoning.isVisible().catch(() => false))) {
+    const chain = await reasoning.evaluate((el) => {
+      const out: string[] = []
+      let node: Element | null = el
+      while (node !== null && out.length < 12) {
+        const cs = getComputedStyle(node)
+        out.push(
+          `${node.tagName.toLowerCase()}#${node.id || '-'} cls=${(node.getAttribute('class') ?? '').slice(0, 60)} ` +
+            `hidden=${node.hasAttribute('hidden')} dp=${cs.display} vis=${cs.visibility} h=${node.getBoundingClientRect().height.toFixed(0)}`,
+        )
+        node = node.parentElement
+      }
+      return out.join('\n')
+    })
+    console.log('=== hidden ancestor chain ===\n' + chain)
+  }
+  // Each external node is a DisclosureRow collapsed by default: the header
+  // (title + provenance hint) shows first, the body mounts on row click.
+  await expect(reasoning).toBeVisible()
+  await expect(reasoning).toContainText('Reported by the harness')
+  await reasoning.locator('[data-disclosure-row]').click()
+  await expect(reasoning).toContainText('Inspecting the workspace')
+
+  const plan = page.locator('[data-chat-flow-kind="external-plan"]').first()
+  await expect(plan).toBeVisible()
+  await plan.locator('[data-disclosure-row]').click()
+  await expect(plan.locator('[data-plan-entries]')).toHaveAttribute('data-plan-entries', '3')
+
+  const tool = page.locator('[data-chat-flow-kind="external-tool"]').first()
+  await expect(tool).toBeVisible()
+  await expect(tool).toContainText('Edit src/app.ts')
+  await expect(tool).toContainText('Executed by e2e-main')
+  await shot(page, 'e2e-03-process-open')
+
+  // Expand the tool card itself: diff + terminal reference + captured output.
+  await tool.locator('[data-disclosure-row]').click()
+  const toolBody = page.locator('[data-tool-call="tc-edit"]')
+  await expect(toolBody).toBeVisible({ timeout: 10_000 })
+  await expect(toolBody).toContainText('console.log(x)')
+  await expect(toolBody.locator('[data-terminal-ref="term-fixture-1"]')).toBeVisible()
+  await expect(toolBody).toContainText('Test Files')
+  await shot(page, 'e2e-04-tool-card')
+  console.log('=== console errors/warnings ===')
+  console.log(consoleLines.slice(0, 40).join('\n') || '(none)')
+})
+
+test('config modal round-trips a runtime option to the harness', async ({ page }) => {
+  test.setTimeout(180_000)
+  await openApp(page, host!)
+  await dismissFirstRun(page)
+  // Each test gets a fresh browser context: reopen the rich e2e-main session
+  // from the sidebar, then use the dock Settings entry — the always-available
+  // config surface (the header badge shares the same modal once non-blank).
+  await openSessionFromSidebar(page, 'run the rich scenario')
+  await expect(page.locator('[data-external-runtime-notice]').first()).toBeVisible({ timeout: 20_000 })
+  const gear = page
+    .locator('[data-external-runtime-notice]')
+    .getByRole('button', { name: 'Open external runtime settings' })
+    .first()
+  await expect(gear).toBeVisible({ timeout: 15_000 })
+  await gear.click()
+
+  const modal = page.getByRole('dialog').filter({ hasText: 'External runtime settings' }).last()
+  await expect(modal).toBeVisible()
+  await shot(page, 'e2e-05-config-modal')
+
+  // The harness-reported options render grouped; the model select starts at 'fast'.
+  const modelRow = modal.locator('label', { hasText: 'Model' }).first()
+  const modelSelect = modelRow.locator('select')
+  await expect(modelSelect).toHaveValue('fast', { timeout: 10_000 })
+
+  await modelSelect.selectOption('smart')
+  // The write goes Remote → runtime → ACP session/set_config_option; the
+  // fixture's persisted session record is the ground truth.
+  await expect
+    .poll(
+      () => {
+        const store = readFixtureStore(home, 'e2e-main')
+        const extId = Object.keys(store.sessions)[0]
+        return extId === undefined
+          ? undefined
+          : store.sessions[extId]?.configOptions?.find((o) => o.id === 'model')?.currentValue
+      },
+      { timeout: 20_000 },
+    )
+    .toBe('smart')
+  // …and the projection folded the resulting config.updated record back, so
+  // the control itself shows the new value without a manual refresh.
+  await expect(modelSelect).toHaveValue('smart', { timeout: 15_000 })
+  await shot(page, 'e2e-06-config-applied')
+  await page.keyboard.press('Escape')
+
+  // Native model picker on an external session: visible but empty — there is
+  // no native model to select, and runtime config stays authoritative. The
+  // picker renders several menu/group surfaces (some hidden); match the one
+  // actually carrying the empty-state copy.
+  await page
+    .getByRole('button', { name: /select model/i })
+    .first()
+    .click()
+  await expect(
+    page.locator('[role="group"], [role="menu"]').filter({ hasText: 'No models available' }).first(),
+  ).toBeVisible({ timeout: 10_000 })
+  await shot(page, 'e2e-07-native-picker-empty')
+  await page.keyboard.press('Escape')
+})
+
+test('reload replays the identical chat nodes', async ({ page }) => {
+  test.setTimeout(180_000)
+  await openApp(page, host!)
+  await dismissFirstRun(page)
+
+  // Make sure the rich e2e-main session is the one on screen.
+  if ((await page.locator('[data-chat-flow-kind="external-message"]').count()) === 0) {
+    await openSessionFromSidebar(page, 'run the rich scenario')
+    await page
+      .locator('[data-chat-flow-kind="external-message"]')
+      .first()
+      .waitFor({ state: 'visible', timeout: 20_000 })
+  }
+  await expandTurnProcess(page)
+  const before = await chatNodeSnapshot(page)
+  expect(before.filter((n) => n.kind === 'external-message').length).toBeGreaterThan(0)
+  expect(before.filter((n) => n.kind === 'external-tool').length).toBeGreaterThan(0)
+  writeJsonArtifact('e2e-nodes-before-reload', before)
+
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await dismissFirstRun(page)
+  // The app restores the last-open session; if it lands on the hero instead,
+  // reopen the session from the sidebar.
+  if ((await page.locator('[data-chat-flow-kind="external-message"]').count()) === 0) {
+    await openSessionFromSidebar(page, 'run the rich scenario')
+  }
+  await page
+    .locator('[data-chat-flow-kind="external-message"]')
+    .first()
+    .waitFor({ state: 'visible', timeout: 20_000 })
+  await expandTurnProcess(page)
+  const after = await chatNodeSnapshot(page)
+  writeJsonArtifact('e2e-nodes-after-reload', after)
+
+  // Event-sourced replay: identical node kinds in identical order.
+  expect(after.map((n) => n.kind)).toEqual(before.map((n) => n.kind))
+  await expect(
+    page.locator('[data-chat-flow-kind="external-message"]').filter({ hasText: 'stays green' }).first(),
+  ).toBeVisible()
+  await shot(page, 'e2e-08-after-reload')
+})
+
+test('permission request answers through the native ApprovalPanel', async ({ page }) => {
+  test.setTimeout(240_000)
+  await openApp(page, host!)
+  await dismissFirstRun(page)
+  await createExternalViaUi(page, 'e2e-perm')
+
+  // Approve once → the harness must receive the offered allow_once option.
+  await sendPrompt(page, 'do the privileged thing')
+  const approval = page.locator('[data-approval-key]').first()
+  await approval.waitFor({ state: 'visible', timeout: 20_000 })
+  await expect(approval).toContainText('Fixture privileged tool')
+  await shot(page, 'e2e-09-approval')
+  await approval.getByRole('button', { name: 'Allow once' }).click()
+  await expect(
+    page
+      .locator('[data-chat-flow-kind="external-message"], [data-chat-flow-kind="external-notice"]')
+      .filter({ hasText: 'perm:allow-once' })
+      .first(),
+  ).toBeVisible({ timeout: 20_000 })
+  await shot(page, 'e2e-10-approved')
+
+  // Reject → reject_once, never reject_always.
+  await sendPrompt(page, 'do the privileged thing again')
+  await approval.waitFor({ state: 'visible', timeout: 20_000 })
+  await approval.getByRole('button', { name: /^Reject$/ }).click()
+  await expect(
+    page
+      .locator('[data-chat-flow-kind="external-message"], [data-chat-flow-kind="external-notice"]')
+      .filter({ hasText: 'perm:reject-once' })
+      .first(),
+  ).toBeVisible({ timeout: 20_000 })
+  await shot(page, 'e2e-11-rejected')
+})
+
+test('stop cancels a slow turn and renders the cancelled notice', async ({ page }) => {
+  test.setTimeout(180_000)
+  await openApp(page, host!)
+  await dismissFirstRun(page)
+  await createExternalViaUi(page, 'e2e-slow')
+
+  await sendPrompt(page, 'stream slowly')
+  // The fixture ticks every 100 ms; the stop control appears while running.
+  const stopButton = page.getByRole('button', { name: /stop|cancel/i }).first()
+  await stopButton.waitFor({ state: 'visible', timeout: 15_000 })
+  await stopButton.click()
+
+  const cancelled = page
+    .locator('[data-chat-flow-kind="external-notice"], [data-notice-kind]')
+    .filter({ hasText: /turn cancelled|cancelled/i })
+    .first()
+  await expect(cancelled).toBeVisible({ timeout: 20_000 })
+  await shot(page, 'e2e-12-cancelled')
+})
+
+test('a native session coexists in the same workspace', async ({ page }) => {
+  test.setTimeout(120_000)
+  await openApp(page, host!)
+  await dismissFirstRun(page)
+
+  // New Session creates a plain native session — no external badge, and the
+  // external sessions remain listed alongside it.
+  await page
+    .getByRole('button', { name: /new session/i })
+    .first()
+    .click()
+  await page.waitForTimeout(1500)
+  await expect(page.locator('[role="textbox"]').first()).toBeVisible()
+  await expect(page.locator('[data-external-session-badge]')).toHaveCount(0)
+  await shot(page, 'e2e-13-native-session')
+})
+
+test('host restart: the external session reopens and continues', async ({ page }) => {
+  test.setTimeout(300_000)
+  // Graceful host shutdown, then a fresh in-process boot over the SAME
+  // $DSH_HOME — plugin records and bindings persist on disk.
+  await host!.shutdown.shutdown(0).catch(() => {})
+  host = await bootWebHost({ home, overlayPath, workdir })
+  await openApp(page, host)
+  await dismissFirstRun(page)
+
+  // Reopen the rich session from the sidebar and continue the conversation.
+  await openSessionFromSidebar(page, 'run the rich scenario')
+  await page
+    .locator('[data-chat-flow-kind="external-message"]')
+    .first()
+    .waitFor({ state: 'visible', timeout: 30_000 })
+  await expect(page.locator('[data-external-session-badge]').first()).toBeVisible()
+  await shot(page, 'e2e-14-after-restart')
+
+  await sendPrompt(page, 'one more turn after restart')
+  await expect(
+    page.locator('[data-chat-flow-kind="external-message"]').filter({ hasText: 'stays green' }).last(),
+  ).toBeVisible({ timeout: 40_000 })
+  await shot(page, 'e2e-15-restart-turn')
+})

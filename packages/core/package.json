@@ -1,0 +1,20 @@
+{
+  "name": "@dsh-ear/core",
+  "description": "Protocol-agnostic runtime core of the DSH External Agent Runtime Framework: domain model, application services and driven ports; depends only on @dsh-ear/contracts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@dsh-ear/contracts": "workspace:*"
+  },
+  "license": "MIT"
+}

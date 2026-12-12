@@ -19,10 +19,10 @@ Formal project facts must not live only in `.agent/` or chat history; once a pie
 
 ## Directory Layout
 
-| Directory | Purpose |
-| --- | --- |
-| [`note/`](./note/README.md) | Durable Agent-oriented project knowledge (formal documents, bilingual) |
-| [`templates/`](./templates/) | Document templates used by Coding Agents (plan, adr, design) |
+| Directory                    | Purpose                                                                |
+| ---------------------------- | ---------------------------------------------------------------------- |
+| [`note/`](./note/README.md)  | Durable Agent-oriented project knowledge (formal documents, bilingual) |
+| [`templates/`](./templates/) | Document templates used by Coding Agents (plan, adr, design)           |
 
 ## Usage Rules
 

@@ -1,0 +1,22 @@
+{
+  "name": "@dsh-ear/adapter-acp",
+  "description": "Generic ACP adapter for the DSH External Agent Runtime Framework: AgentRuntimePort over @agentclientprotocol/sdk (stable v1, stdio transport)",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.12.1",
+    "@dsh-ear/contracts": "workspace:*",
+    "@dsh-ear/core": "workspace:*"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,582 @@
+/**
+ * `ExternalAgent`: a plugin-owned `Agent` (ADR-0004) that drives one
+ * `RuntimeSessionHandle` instead of the native model loop.
+ *
+ * Turn driving uses the DSH inbox as the queue: the driver claims at most one
+ * next-turn message per turn, writes the native `turn/start` + `user/message`
+ * events, submits to the runtime, waits for the runtime's own `turn.ended`,
+ * and closes with a mapped `turn/end`. The runtime queue therefore never
+ * holds more than the in-flight submit. Step/assistant/tool/request/model
+ * events are never written — external output lands as `plugin:` records.
+ */
+
+import type { Context } from '@deepseek-ai/cordis'
+import type {
+  Agent,
+  AgentCancelCause,
+  AgentEventDispatch,
+  AgentOptions,
+  AgentStatus,
+  CancelOptions,
+  Inbox,
+  InboxState,
+  InboxTarget,
+  Model,
+} from '@deepseek-ai/dsh-agent'
+import { agentEvents } from '@deepseek-ai/dsh-agent'
+import type { Session, SessionEventInput, TurnEndCancelCause, TurnEndReason } from '@deepseek-ai/dsh-session'
+import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope'
+import type { Scope, ScopeKey } from '@deepseek-ai/dsh-scope'
+import { isRuntimeError, unsupported } from '@dsh-ear/contracts'
+import type {
+  InputContent,
+  RuntimeEventEnvelope,
+  RuntimeSessionHandle,
+  TurnOutcome,
+} from '@dsh-ear/contracts'
+// Type-only: pulls the `ctx.approval` Context merge (optional host service).
+import type {} from '@deepseek-ai/dsh-user-approval'
+import type { SessionRecordWriter } from '../persistence/plugin-records.ts'
+import { ExternalAgentApprovals } from './approvals.ts'
+import { ExternalInbox } from './inbox.ts'
+import { createExternalModel, EXTERNAL_MODEL_PROVIDER } from './model.ts'
+import { userMessageToInput } from './content.ts'
+import { cancelCauseFor, turnEndReasonFor } from './outcomes.ts'
+
+/** Everything the agent needs that its owner (the lifecycle transaction) supplies. */
+export interface ExternalAgentDeps {
+  /** Host (service) context the agent scope and dispatch hang off. */
+  readonly hostCtx: Context
+  /** The announced DSH session this agent drives. */
+  readonly session: Session
+  /** Live runtime session handle (lazy attach allowed). */
+  readonly runtime: RuntimeSessionHandle
+  /** Agent definition id — the model label on the external descriptor. */
+  readonly agentDefinitionId: string
+  /** `turnBoundaryOf(session).lastTurn` captured before construction. */
+  readonly lastTurn: number
+  /** Session-projection reader for the `'inbox'` key. */
+  readonly readInbox: () => InboxState
+  /** Plugin-record writer for this session. */
+  readonly records: SessionRecordWriter
+}
+
+interface TurnEndWaiter {
+  readonly expectedTurnId: string | undefined
+  readonly resolve: (outcome: TurnOutcome) => void
+  readonly reject: (error: unknown) => void
+}
+
+/**
+ * Private scope parent every ExternalAgent key binds to at construction.
+ * The agent-preset registry joins a preset generation by binding the agent
+ * scope key under the generation key (`bindScopeParent` throws on an
+ * already-bound key), so pre-binding makes `agentPresets.select` /
+ * `recompose` fail for external sessions — a `agent-preset/selected` event
+ * can never overwrite the session's unregistered preset sentinel. The key
+ * carries no layers and nothing listens on it, so scope-chain consumers
+ * (`generationFor`, `composedPreset`, `serviceFor`, event admission) observe
+ * exactly the preset-free composition they saw before.
+ */
+const EXTERNAL_AGENT_SCOPE_PARENT: ScopeKey = {}
+
+/**
+ * The plugin-owned Agent. Construct only inside the creation/resume
+ * transaction after the session is prepared; the owner performs
+ * `sessions.enter/announce` + `agents.enter/announce` around it.
+ */
+export class ExternalAgent implements Agent {
+  readonly id: Session['id']
+
+  readonly options: AgentOptions
+  readonly session: Session
+  readonly model: Model
+  readonly inbox: Inbox
+  readonly ctx: Context
+
+  private readonly scope: Scope
+  private readonly dispatch: AgentEventDispatch
+  private readonly inboxImpl: ExternalInbox
+  private readonly unsubscribeRuntime: () => void
+
+  private phase: 'idle' | 'running' = 'idle'
+  private nextTurnNumber: number
+  private driver: Promise<void> | undefined
+  private maintenance:
+    | { readonly promise: Promise<unknown>; readonly settled: Promise<void>; readonly abort: AbortController }
+    | undefined
+  private disposing = false
+  private disposePromise: Promise<void> | undefined
+
+  private activeTurn: number | undefined
+  private pendingCancelCause: TurnEndCancelCause | undefined
+  private readonly approvals: ExternalAgentApprovals
+  /**
+   * The most recent `turn.ended` seen. A turn end can land in the same tick
+   * as a steering wake — before the next race iteration registers its
+   * waiter — so waiters must be able to observe an already-recorded end.
+   */
+  private lastTurnEnd: { readonly turnId: string; readonly outcome: TurnOutcome } | undefined
+  private readonly turnEndWaiters = new Set<TurnEndWaiter>()
+  private readonly runtimeIdleWaiters = new Set<() => void>()
+  private readonly nextStepWaiters = new Set<() => void>()
+  private readonly idleWaiters = new Set<() => void>()
+
+  constructor(private readonly deps: ExternalAgentDeps) {
+    this.id = deps.session.id
+    this.session = deps.session
+    this.options = Object.freeze({
+      provider: EXTERNAL_MODEL_PROVIDER,
+      model: deps.agentDefinitionId,
+    })
+    this.model = createExternalModel()
+    this.dispatch = agentEvents(deps.hostCtx, this)
+    this.scope = createScope(deps.hostCtx, this)
+    // Claim the scope parent link before any preset registry can: external
+    // sessions are preset-free by contract, and a successful
+    // `agentPresets.select` would append `agent-preset/selected` over the
+    // header's unregistered sentinel (see EXTERNAL_SESSION_AGENT_PRESET).
+    bindScopeParent(this, EXTERNAL_AGENT_SCOPE_PARENT)
+    this.ctx = this.scope.ctx
+    this.nextTurnNumber = deps.lastTurn + 1
+    this.inboxImpl = new ExternalInbox(deps.readInbox, deps.session, this.dispatch, (target) => {
+      // Only next-step arrivals can satisfy a mid-turn steering wait; a
+      // next-turn append must not wake the steer race.
+      if (target === 'next-step') this.wakeNextStepWaiters()
+    })
+    this.inbox = this.inboxImpl
+    this.approvals = new ExternalAgentApprovals({
+      ask: async ({ toolName, reason, signal }) => {
+        const approval = deps.hostCtx.get('approval')
+        if (approval === undefined) {
+          throw new Error('no approval service is mounted on this host')
+        }
+        return approval.request({ agent: this, toolName, reason, signal })
+      },
+      respond: (requestId, outcome) => {
+        deps.runtime.respondToPermission(requestId, outcome)
+      },
+      label: deps.agentDefinitionId,
+      warn: (message) => deps.hostCtx.logger.warn(message),
+    })
+    this.unsubscribeRuntime = deps.runtime.subscribe((envelope) => this.onRuntimeEvent(envelope))
+    this.syncCapabilities()
+  }
+
+  get status(): AgentStatus {
+    return this.phase
+  }
+
+  // ------------------------------------------------------------------
+  // Agent contract: input admission
+  // ------------------------------------------------------------------
+
+  send(message: UserMessage, target: InboxTarget, wakeup: boolean): void {
+    this.assertAlive()
+    this.inboxImpl.splice(target, Number.POSITIVE_INFINITY, 0, [message])
+    if (wakeup) this.wake()
+  }
+
+  followup(message: UserMessage): void {
+    this.send(message, 'next-turn', true)
+  }
+
+  steer(message: UserMessage): void {
+    this.assertAlive()
+    const steering = this.deps.runtime.capabilities()?.session.steering
+    const reason =
+      steering !== undefined && steering.supported === false
+        ? steering.reason
+        : 'the harness did not negotiate turn steering'
+    if (steering === undefined || steering.supported !== true) {
+      throw unsupported('steer', reason)
+    }
+    // Durable parking in the steering queue; the driver delivers it into the
+    // running turn at the next opportunity (never silently as a new turn).
+    this.inboxImpl.append('next-step', message)
+    this.wake()
+  }
+
+  inject(_message: UserMessage): void {
+    this.assertAlive()
+    throw unsupported('inject', 'external agent sessions have no model-visible injection channel')
+  }
+
+  // ------------------------------------------------------------------
+  // Agent contract: lifecycle
+  // ------------------------------------------------------------------
+
+  cancel(cause: AgentCancelCause, options?: CancelOptions): void {
+    if (this.disposing) return
+    const keepInbox = options?.keepInbox === true
+    if (!keepInbox) this.inboxImpl.clear()
+    if (this.maintenance !== undefined) this.maintenance.abort.abort()
+    const state = this.deps.runtime.snapshot().state
+    if (state === 'running' || state === 'starting') {
+      if (this.activeTurn !== undefined && this.pendingCancelCause === undefined) {
+        this.pendingCancelCause = cancelCauseFor(cause)
+      }
+      void this.deps.runtime.cancel({ clearQueue: !keepInbox }).catch((error: unknown) => {
+        this.deps.hostCtx.logger.warn(`external agent "${this.id}": runtime cancel failed: ${String(error)}`)
+      })
+    }
+  }
+
+  whenIdle(): Promise<void> {
+    if (this.quiescent()) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      this.idleWaiters.add(resolve)
+    })
+  }
+
+  runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    this.assertAlive()
+    if (this.phase !== 'idle' || this.maintenance !== undefined) {
+      throw new Error(`agent "${this.id}" cannot run maintenance while a turn or task is active`)
+    }
+    const abort = new AbortController()
+    let resolveSettled!: () => void
+    const settled = new Promise<void>((resolve) => {
+      resolveSettled = resolve
+    })
+    const promise = (async (): Promise<T> => {
+      try {
+        return await task(abort.signal)
+      } finally {
+        this.maintenance = undefined
+        resolveSettled()
+        this.wake()
+      }
+    })()
+    this.maintenance = { promise, settled, abort }
+    return promise
+  }
+
+  /**
+   * Stop the driver, detach the runtime session (the binding stays
+   * `active`), and flush records. Registry/session/persistence teardown is
+   * the owner's job and runs after this resolves.
+   */
+  async dispose(): Promise<void> {
+    this.disposePromise ??= (async () => {
+      // Cancel FIRST (disposing still false): clears the inbox unless asked
+      // to keep it, aborts maintenance, and asks the runtime to end the turn
+      // so its `turn.ended` still closes the native turn as `aborted`.
+      this.cancel({ kind: 'disposed' })
+      this.disposing = true
+      this.approvals.cancelAll()
+      this.wakeNextStepWaiters()
+      for (const wake of this.runtimeIdleWaiters) wake()
+      this.runtimeIdleWaiters.clear()
+      await this.driver?.catch(() => {})
+      await this.maintenance?.promise.catch(() => {})
+      // Orphaned turn waits can no longer be satisfied; release them.
+      for (const waiter of this.turnEndWaiters) {
+        waiter.reject(new Error(`agent "${this.id}" disposed during turn`))
+      }
+      this.turnEndWaiters.clear()
+      this.deps.records.close()
+      this.unsubscribeRuntime()
+      try {
+        await this.deps.runtime.detach()
+      } catch (error: unknown) {
+        this.deps.hostCtx.logger.warn(`external agent "${this.id}": runtime detach failed: ${String(error)}`)
+      }
+      // Quiescence is reached (or impossible); never leave waiters hanging.
+      for (const resolve of this.idleWaiters) resolve()
+      this.idleWaiters.clear()
+    })()
+    return this.disposePromise
+  }
+
+  /** The agent-scoped scope, for owners that nest it in a composite effect. */
+  get agentScope(): Scope {
+    return this.scope
+  }
+
+  // ------------------------------------------------------------------
+  // Driver
+  // ------------------------------------------------------------------
+
+  private assertAlive(): void {
+    if (this.disposing) {
+      throw new Error(`agent "${this.id}" is disposed`)
+    }
+  }
+
+  private wake(): void {
+    this.ensureDriver()
+  }
+
+  private wakeNextStepWaiters(): void {
+    for (const wake of this.nextStepWaiters) wake()
+    this.nextStepWaiters.clear()
+  }
+
+  private ensureDriver(): void {
+    if (this.disposing || this.driver !== undefined) return
+    this.phase = 'running'
+    this.emitStatus()
+    this.driver = this.drive()
+      .catch((error: unknown) => {
+        this.deps.hostCtx.logger.warn(`external agent "${this.id}": driver failed: ${String(error)}`)
+      })
+      .finally(() => {
+        this.driver = undefined
+        this.phase = 'idle'
+        this.emitStatus()
+        this.checkIdle()
+      })
+  }
+
+  private emitStatus(): void {
+    this.dispatch.emit('agent/status', { status: this.status })
+  }
+
+  private async drive(): Promise<void> {
+    for (;;) {
+      if (this.disposing) return
+      const maintenance = this.maintenance
+      if (maintenance !== undefined) {
+        await maintenance.settled
+        continue
+      }
+      const state = this.deps.runtime.snapshot().state
+      if (state === 'closing' || state === 'closed' || state === 'failed') return
+      if (state === 'running' || state === 'starting') {
+        await this.waitRuntimeIdle()
+        continue
+      }
+      if (!this.inboxImpl.hasPending) return
+      await this.runTurn()
+    }
+  }
+
+  private waitRuntimeIdle(): Promise<void> {
+    const state = this.deps.runtime.snapshot().state
+    if (state !== 'running' && state !== 'starting') return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      this.runtimeIdleWaiters.add(resolve)
+    })
+  }
+
+  private waitNextStep(): Promise<void> {
+    if (this.inboxImpl.nextStep.length > 0 || this.disposing) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      this.nextStepWaiters.add(resolve)
+    })
+  }
+
+  private waitTurnEnd(expectedTurnId: string | undefined): Promise<TurnOutcome> {
+    if (
+      expectedTurnId !== undefined &&
+      this.lastTurnEnd !== undefined &&
+      this.lastTurnEnd.turnId === expectedTurnId
+    ) {
+      return Promise.resolve(this.lastTurnEnd.outcome)
+    }
+    return new Promise<TurnOutcome>((resolve, reject) => {
+      const waiter: TurnEndWaiter = { expectedTurnId, resolve, reject }
+      this.turnEndWaiters.add(waiter)
+    })
+  }
+
+  /**
+   * One native turn: claim the inbox head, write `turn/start` +
+   * `user/message`, submit to the runtime, deliver any mid-turn steering,
+   * then close with the mapped outcome.
+   */
+  private async runTurn(): Promise<void> {
+    const turn = this.nextTurnNumber++
+    this.session.append([['turn/start', { turn }]])
+    const claimed = this.inboxImpl.claim('next-turn', turn)
+    if (claimed.length > 0) {
+      const inputs: SessionEventInput[] = claimed.map((message): SessionEventInput => [
+        'user/message',
+        message,
+        { surfaceOp: 'append' },
+      ])
+      this.session.append(inputs)
+    }
+    this.activeTurn = turn
+    this.pendingCancelCause = undefined
+    try {
+      const input = await this.claimedToInput(claimed)
+      if (input.length === 0) {
+        await this.closeTurn(turn, {
+          kind: 'error',
+          error: {
+            message: 'external runtimes do not support empty continuation prompts',
+            code: 'UNSUPPORTED',
+          },
+        })
+        return
+      }
+      let receiptTurnId: string | undefined
+      try {
+        const receipt = await this.deps.runtime.submit(input, { mode: 'queue' })
+        receiptTurnId = receipt.turnId
+      } catch (error: unknown) {
+        await this.closeTurn(turn, errorToReason(error))
+        return
+      }
+      const outcome = await this.awaitRuntimeTurnEnd(receiptTurnId)
+      await this.closeTurn(turn, turnEndReasonFor(outcome, this.takeCancelCause()))
+    } catch (error: unknown) {
+      // Structural failures (session append, driver bugs) still close the
+      // native turn so the log never holds an open turn/start.
+      try {
+        await this.closeTurn(turn, errorToReason(error))
+      } catch {
+        // The session itself is gone; nothing more can be written.
+      }
+      throw error
+    } finally {
+      this.activeTurn = undefined
+    }
+  }
+
+  /** Convert claimed messages; conversion failure becomes an error turn. */
+  private async claimedToInput(claimed: readonly UserMessage[]): Promise<InputContent[]> {
+    const parts: InputContent[] = []
+    for (const message of claimed) {
+      parts.push(...(await userMessageToInput(this.deps.hostCtx, message)))
+    }
+    return parts
+  }
+
+  /**
+   * Wait for the runtime's `turn.ended`, delivering parked `next-step`
+   * steering into the running turn as `steer` submits meanwhile.
+   */
+  private async awaitRuntimeTurnEnd(receiptTurnId: string | undefined): Promise<TurnOutcome> {
+    const expected = receiptTurnId
+    for (;;) {
+      if (this.disposing) {
+        // Disposing: steering is moot (the inbox was cleared and the runtime
+        // was asked to cancel). `turn.ended` is guaranteed — cancel,
+        // completion, failure and process exit all emit it before `detach()`
+        // runs — so wait for it and let `turnEndReasonFor` record the honest
+        // `aborted` close instead of a spurious `error`.
+        return this.waitTurnEnd(expected)
+      }
+      const ended = this.waitTurnEnd(expected).then(
+        (outcome) => ({ kind: 'ended' as const, outcome }),
+        (error: unknown) => ({ kind: 'wait-failed' as const, error }),
+      )
+      const steered = this.waitNextStep().then(() => ({ kind: 'steer' as const }))
+      const winner = await Promise.race([ended, steered])
+      if (winner.kind === 'ended') return winner.outcome
+      if (winner.kind === 'wait-failed') throw winner.error
+      // A next-step message arrived mid-turn: deliver it as steering.
+      const message = this.inboxImpl.nextStep[0]
+      if (message === undefined) continue
+      this.inboxImpl.splice('next-step', 0, 1, [])
+      try {
+        const input = await userMessageToInput(this.deps.hostCtx, message)
+        const receipt = await this.deps.runtime.submit(input, { mode: 'steer' })
+        if (receipt.disposition === 'steered' || receipt.disposition === 'started') {
+          this.session.append([['user/message', message, { surfaceOp: 'append' }]])
+          this.dispatch.emit('agent/inbox/claimed', { message, turn: this.activeTurn ?? 0 })
+        } else {
+          // 'queued' means the runtime parked it; keep it pending for the
+          // next turn instead of losing it.
+          this.inboxImpl.prepend('next-step', message)
+        }
+      } catch (error: unknown) {
+        this.inboxImpl.prepend('next-step', message)
+        this.deps.hostCtx.logger.warn(
+          `external agent "${this.id}": steering delivery failed: ${String(error)}`,
+        )
+      }
+    }
+  }
+
+  private takeCancelCause(): TurnEndCancelCause | undefined {
+    const cause = this.pendingCancelCause
+    this.pendingCancelCause = undefined
+    return cause
+  }
+
+  /** Append `turn/end` and flush coalesced records for the finished turn. */
+  private async closeTurn(turn: number, reason: TurnEndReason): Promise<void> {
+    this.deps.records.endTurn()
+    this.session.append([['turn/end', { turn, reason }]])
+  }
+
+  // ------------------------------------------------------------------
+  // Runtime event intake
+  // ------------------------------------------------------------------
+
+  private onRuntimeEvent(envelope: RuntimeEventEnvelope): void {
+    this.deps.records.write(envelope)
+    const event = envelope.event
+    if (envelope.replay !== true) {
+      if (event.type === 'permission.requested') this.approvals.offer(event.request)
+      else if (event.type === 'permission.resolved') this.approvals.onResolved(event.requestId)
+    }
+    if (event.type === 'session.state') {
+      if (event.state === 'idle' || event.state === 'detached') {
+        for (const wake of this.runtimeIdleWaiters) wake()
+        this.runtimeIdleWaiters.clear()
+      }
+      if (event.state === 'failed' || event.state === 'closed' || event.state === 'closing') {
+        this.approvals.cancelAll()
+      }
+      this.syncCapabilities()
+      this.checkIdle()
+      return
+    }
+    if (event.type === 'turn.ended') {
+      this.deps.records.endTurn()
+      this.approvals.cancelTurn(String(event.turnId))
+      const outcome = event.outcome
+      this.lastTurnEnd = { turnId: outcomeTurnId(event), outcome }
+      for (const waiter of [...this.turnEndWaiters]) {
+        if (waiter.expectedTurnId === undefined || waiter.expectedTurnId === outcomeTurnId(event)) {
+          this.turnEndWaiters.delete(waiter)
+          waiter.resolve(outcome)
+        }
+      }
+      this.checkIdle()
+    }
+  }
+
+  /** Record the negotiated capability set whenever it becomes (or changes) observable. */
+  private syncCapabilities(): void {
+    const capabilities = this.deps.runtime.capabilities()
+    if (capabilities !== undefined) this.deps.records.writeCapabilities(capabilities)
+  }
+
+  private quiescent(): boolean {
+    if (this.disposing) return false
+    if (this.phase !== 'idle' || this.maintenance !== undefined) return false
+    if (this.inboxImpl.hasPending) return false
+    const state = this.deps.runtime.snapshot().state
+    return state !== 'running' && state !== 'starting'
+  }
+
+  private checkIdle(): void {
+    if (!this.quiescent()) return
+    for (const resolve of this.idleWaiters) resolve()
+    this.idleWaiters.clear()
+  }
+}
+
+function outcomeTurnId(event: Extract<RuntimeEventEnvelope['event'], { type: 'turn.ended' }>): string {
+  return event.turnId
+}
+
+function errorToReason(error: unknown): TurnEndReason {
+  if (isRuntimeError(error)) {
+    return { kind: 'error', error: { message: error.message, code: error.code } }
+  }
+  return {
+    kind: 'error',
+    error: {
+      message: error instanceof Error ? error.message : String(error),
+      code: 'UNKNOWN',
+    },
+  }
+}

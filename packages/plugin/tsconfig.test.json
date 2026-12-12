@@ -1,0 +1,20 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2024"],
+    "types": ["node"],
+    "noEmit": true
+  },
+  "include": ["test/**/*.ts", "test/**/*.tsx"],
+  "exclude": [
+    "test/client-entry.spec.ts",
+    "test/client-nodes.spec.ts",
+    "test/client-records.spec.ts",
+    "test/client-rpc.spec.ts",
+    "test/client-surface-utils.spec.ts",
+    "test/client-surfaces.dom.spec.tsx",
+    "test/client-surfaces.spec.tsx",
+    "test/client-views.spec.tsx",
+    "test/support/ui-primitives-stub.ts"
+  ]
+}

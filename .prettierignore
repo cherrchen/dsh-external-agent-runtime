@@ -1,0 +1,7 @@
+pnpm-lock.yaml
+**/lib/
+coverage/
+*.tsbuildinfo
+# Generated protocol-replay snapshots: replay.spec.ts compares them
+# byte-for-byte against JSON.stringify output, so prettier must not reflow them.
+tests/protocol-replay/fixtures/*.events.json

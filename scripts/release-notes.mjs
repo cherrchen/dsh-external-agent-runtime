@@ -25,14 +25,20 @@ function runGit(args) {
 
 function previousTag(tag) {
   // The newest existing tag that is not the released one; empty for the first release.
-  const tags = runGit(['tag', '--sort=-creatordate']).split('\n').map((t) => t.trim()).filter((t) => t !== '' && t !== tag)
+  const tags = runGit(['tag', '--sort=-creatordate'])
+    .split('\n')
+    .map((t) => t.trim())
+    .filter((t) => t !== '' && t !== tag)
   return tags[0] ?? ''
 }
 
 function repositoryUrl() {
-  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  const manifest = JSON.parse(
+    readFileSync(new URL('../packages/plugin/package.json', import.meta.url), 'utf8'),
+  )
   const url = manifest.repository?.url ?? ''
-  if (!url.includes('github.com')) throw new Error('package.json repository.url must point at GitHub for release note links')
+  if (!url.includes('github.com'))
+    throw new Error('package.json repository.url must point at GitHub for release note links')
   return url.replace(/^git\+/, '').replace(/\.git$/, '')
 }
 
@@ -42,10 +48,13 @@ const CONVENTIONAL = /^(\w+)(?:\(([^)]*)\))?(!)?: (.+)$/
 
 function commits(range) {
   const output = runGit(['log', '--pretty=%H%x00%s', range])
-  return output.split('\n').filter((line) => line.trim() !== '').map((line) => {
-    const [hash, subject] = line.split(RECORD_SEPARATOR)
-    return { hash, subject }
-  })
+  return output
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => {
+      const [hash, subject] = line.split(RECORD_SEPARATOR)
+      return { hash, subject }
+    })
 }
 
 function render(tag, repoUrl, list) {
@@ -67,7 +76,9 @@ function render(tag, repoUrl, list) {
       }
       const scope = match[2] !== undefined ? `**${match[2]}**: ` : ''
       const breaking = match[3] === '!' ? '⚠️ **Breaking:** ' : ''
-      lines.push(`- ${breaking}${scope}${match[4]} ([\`${entry.hash.slice(0, 7)}\`](${repoUrl}/commit/${entry.hash}))`)
+      lines.push(
+        `- ${breaking}${scope}${match[4]} ([\`${entry.hash.slice(0, 7)}\`](${repoUrl}/commit/${entry.hash}))`,
+      )
     }
   }
   return lines.join('\n') + '\n'

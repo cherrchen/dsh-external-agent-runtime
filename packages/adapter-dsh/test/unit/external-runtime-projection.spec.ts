@@ -1,0 +1,346 @@
+/**
+ * Unit tests for the `externalAgentRuntime` session-projection fold
+ * (`src/projection/external-runtime.ts`): every plugin record kind, the
+ * native approval audit pair, referential-stability guarantees (untouched
+ * events return the same state object — a token stream must cost zero
+ * projection work), and the wire view contract.
+ */
+
+import { describe, expect, it } from 'vitest'
+import type { SessionEvent } from '@deepseek-ai/dsh-session/types'
+import type {
+  AgentCapabilities,
+  AvailableCommand,
+  ConfigOption,
+  ExternalAgentRuntimeProjection,
+  PermissionRequest,
+  ReportedUsage,
+  RuntimeEvent,
+} from '@dsh-ear/contracts'
+import { brandId } from '@dsh-ear/contracts'
+import type { ObservedToolCallId, PermissionRequestId, TurnId } from '@dsh-ear/contracts'
+import {
+  externalAgentRuntimeProjectionDefinition,
+  externalAgentRuntimeProjectionSchema,
+} from '../../src/projection/external-runtime.ts'
+
+const PREFIX = 'plugin:dsh-ear/'
+
+/** A plugin record event: ignorable, prefixed, carrying `data`. */
+function record(kind: string, data: unknown, seq = 1): SessionEvent {
+  return {
+    type: `${PREFIX}${kind}`,
+    seq,
+    time: seq * 1000,
+    data,
+    ignorable: true,
+  } as unknown as SessionEvent
+}
+
+/** A native (non-ignorable) session event such as the approval audit pair. */
+function native(type: string, data: unknown, seq = 1): SessionEvent {
+  return { type, seq, time: seq * 1000, data } as unknown as SessionEvent
+}
+
+const def = externalAgentRuntimeProjectionDefinition
+const apply = (state: ExternalAgentRuntimeProjection, event: SessionEvent) => def.apply(state, event)
+
+const runtimeEvent = (event: RuntimeEvent) => record('output', { event })
+
+describe('event filtering', () => {
+  it('returns the same state for non-ignorable and foreign events', () => {
+    const state = def.init()
+    expect(apply(state, native('turn/start', {}))).toBe(state)
+    expect(apply(state, native('approval/asked', {}))).toBe(state) // no id → unchanged
+    expect(apply(state, record('unknown-kind', { event: { type: 'session.state', state: 'running' } }))).toBe(
+      state,
+    )
+    expect(
+      apply(state, {
+        type: 'plugin:other-plugin/x',
+        seq: 1,
+        time: 1,
+        data: {},
+        ignorable: true,
+      } as unknown as SessionEvent),
+    ).toBe(state)
+  })
+
+  it('returns the same state for output records — the chat timeline owns them', () => {
+    const state = def.init()
+    const delta = runtimeEvent({
+      type: 'message.delta',
+      role: 'assistant',
+      content: { type: 'text', text: 'hi' },
+    })
+    expect(apply(state, delta)).toBe(state)
+  })
+
+  it('ignores records without the ignorable marker even under our prefix', () => {
+    const state = def.init()
+    const event = {
+      type: `${PREFIX}binding`,
+      seq: 1,
+      time: 1,
+      data: { binding: { agentDefinitionId: 'a' } },
+    } as unknown as SessionEvent
+    expect(apply(state, event)).toBe(state)
+  })
+})
+
+describe('binding + capabilities records', () => {
+  it('marks the session external with agent id and binding status', () => {
+    let state = def.init()
+    state = apply(state, record('binding', { binding: { agentDefinitionId: 'def-1', status: 'active' } }))
+    expect(state.isExternal).toBe(true)
+    expect(state.agentDefinitionId).toBe('def-1')
+    expect(state.bindingStatus).toBe('active')
+    // Identical repeat is referentially stable.
+    expect(
+      apply(state, record('binding', { binding: { agentDefinitionId: 'def-1', status: 'active' } })),
+    ).toBe(state)
+    // A status change produces a new state.
+    const moved = apply(
+      state,
+      record('binding', { binding: { agentDefinitionId: 'def-1', status: 'closed' } }),
+    )
+    expect(moved).not.toBe(state)
+    expect(moved.bindingStatus).toBe('closed')
+  })
+
+  it('handles binding records with missing fields honestly', () => {
+    let state = def.init()
+    state = apply(state, record('binding', { binding: {} }))
+    expect(state.isExternal).toBe(true)
+    expect(state.agentDefinitionId).toBeUndefined()
+    expect(state.bindingStatus).toBeUndefined()
+    expect(apply(state, record('binding', { binding: {} }))).toBe(state)
+    expect(apply(state, record('binding', { other: 1 }))).toBe(state)
+  })
+
+  it('folds capabilities once and stays stable on the same reference', () => {
+    let state = def.init()
+    const capabilities = { promptCapabilities: { image: true } } as unknown as AgentCapabilities
+    state = apply(state, record('capabilities', { capabilities }))
+    expect(state.capabilities).toBe(capabilities)
+    expect(apply(state, record('capabilities', { capabilities }))).toBe(state)
+    expect(apply(state, record('capabilities', {}))).toBe(state)
+  })
+})
+
+describe('status records', () => {
+  const stateEvent = (event: RuntimeEvent) => record('status', { event })
+
+  it('folds session.state into runtimeState and runtimeFailure', () => {
+    let state = def.init()
+    state = apply(state, stateEvent({ type: 'session.state', state: 'running' }))
+    expect(state.runtimeState).toBe('running')
+    expect(state.runtimeFailure).toBeUndefined()
+    const failed = apply(
+      state,
+      stateEvent({
+        type: 'session.state',
+        state: 'failed',
+        failure: { code: 'RUNTIME_FAILED', message: 'harness died' },
+      }),
+    )
+    expect(failed.runtimeState).toBe('failed')
+    expect(failed.runtimeFailure?.code).toBe('RUNTIME_FAILED')
+    // A healthy report clears the recorded failure.
+    const recovered = apply(failed, stateEvent({ type: 'session.state', state: 'running' }))
+    expect(recovered.runtimeState).toBe('running')
+    expect(recovered.runtimeFailure).toBeUndefined()
+  })
+
+  it('is referentially stable on repeats and ignores non-state events', () => {
+    let state = def.init()
+    state = apply(state, stateEvent({ type: 'session.state', state: 'idle' }))
+    expect(apply(state, stateEvent({ type: 'session.state', state: 'idle' }))).toBe(state)
+    expect(
+      apply(state, stateEvent({ type: 'turn.started', turnId: brandId<TurnId>('t1'), inputIds: [] })),
+    ).toBe(state)
+    expect(apply(state, record('status', {}))).toBe(state)
+  })
+})
+
+describe('session records', () => {
+  const sessionEvent = (event: RuntimeEvent) => record('session', { event })
+
+  it('folds config, commands, title, and usage', () => {
+    let state = def.init()
+    const options = [
+      { id: 'model', name: 'Model', currentValue: 'm1', values: [] },
+    ] as unknown as ConfigOption[]
+    state = apply(state, sessionEvent({ type: 'config.updated', options }))
+    expect(state.configOptions).toBe(options)
+    expect(apply(state, sessionEvent({ type: 'config.updated', options }))).toBe(state)
+
+    const commands = [{ name: 'review', description: 'Review' }] as unknown as AvailableCommand[]
+    state = apply(state, sessionEvent({ type: 'commands.updated', commands }))
+    expect(state.commands).toBe(commands)
+
+    state = apply(state, sessionEvent({ type: 'session.info', title: 'My session' }))
+    expect(state.title).toBe('My session')
+    expect(apply(state, sessionEvent({ type: 'session.info', title: 'My session' }))).toBe(state)
+    expect(apply(state, sessionEvent({ type: 'session.info' }))).toBe(state)
+
+    const usage = { contextUsed: 10, contextSize: 100 } as unknown as ReportedUsage
+    state = apply(state, sessionEvent({ type: 'usage.reported', usage }))
+    expect(state.usage).toBe(usage)
+    expect(apply(state, sessionEvent({ type: 'usage.reported', usage }))).toBe(state)
+  })
+
+  it('ignores unrelated runtime events inside session records', () => {
+    const state = def.init()
+    expect(
+      apply(state, sessionEvent({ type: 'turn.started', turnId: brandId<TurnId>('t'), inputIds: [] })),
+    ).toBe(state)
+  })
+})
+
+describe('turn records', () => {
+  it('keeps the latest turn outcome', () => {
+    let state = def.init()
+    state = apply(
+      state,
+      record('turn', {
+        event: { type: 'turn.ended', turnId: brandId<TurnId>('t1'), outcome: { kind: 'cancelled' } },
+      }),
+    )
+    expect(state.lastTurnOutcome).toEqual({ kind: 'cancelled' })
+    // The fold compares the outcome by reference, so a re-delivered equal
+    // outcome still produces a fresh state — the value, not identity, is the
+    // contract here.
+    const repeated = apply(
+      state,
+      record('turn', {
+        event: { type: 'turn.ended', turnId: brandId<TurnId>('t1'), outcome: { kind: 'cancelled' } },
+      }),
+    )
+    expect(repeated.lastTurnOutcome).toEqual({ kind: 'cancelled' })
+    state = apply(
+      state,
+      record('turn', {
+        event: { type: 'turn.ended', turnId: brandId<TurnId>('t2'), outcome: { kind: 'completed' } },
+      }),
+    )
+    expect(state.lastTurnOutcome).toEqual({ kind: 'completed' })
+    // Non-ended runtime events inside turn records fold to nothing.
+    expect(
+      apply(
+        state,
+        record('turn', { event: { type: 'turn.started', turnId: brandId<TurnId>('t3'), inputIds: [] } }),
+      ),
+    ).toBe(state)
+  })
+})
+
+describe('permission records', () => {
+  const request = (id: string, turnId?: string, toolTitle?: string): PermissionRequest => ({
+    id: brandId<PermissionRequestId>(id),
+    ...(turnId === undefined ? {} : { turnId: brandId<TurnId>(turnId) }),
+    ...(toolTitle === undefined
+      ? {}
+      : {
+          toolCall: {
+            id: brandId<ObservedToolCallId>('c1'),
+            title: toolTitle,
+            kind: 'execute',
+            status: 'pending',
+            origin: 'harness-native',
+            content: [],
+            locations: [],
+          },
+        }),
+    options: [],
+  })
+  const permRecord = (event: RuntimeEvent) => record('permission', { event })
+
+  it('tracks requested → resolved pending permissions', () => {
+    let state = def.init()
+    state = apply(
+      state,
+      permRecord({ type: 'permission.requested', request: request('p1', 't1', 'Run tests') }),
+    )
+    expect(state.pendingPermissions).toEqual([{ id: 'p1', turnId: 't1', toolName: 'Run tests' }])
+    // Duplicate request id does not double-list.
+    expect(apply(state, permRecord({ type: 'permission.requested', request: request('p1') }))).toBe(state)
+
+    state = apply(state, permRecord({ type: 'permission.requested', request: request('p2') }))
+    expect(state.pendingPermissions.map((entry) => entry.id)).toEqual(['p1', 'p2'])
+
+    state = apply(
+      state,
+      permRecord({
+        type: 'permission.resolved',
+        requestId: brandId<PermissionRequestId>('p1'),
+        outcome: { kind: 'cancelled' },
+      }),
+    )
+    expect(state.pendingPermissions.map((entry) => entry.id)).toEqual(['p2'])
+    // Resolving an unknown id is a no-op.
+    expect(
+      apply(
+        state,
+        permRecord({
+          type: 'permission.resolved',
+          requestId: brandId<PermissionRequestId>('nope'),
+          outcome: { kind: 'cancelled' },
+        }),
+      ),
+    ).toBe(state)
+  })
+
+  it('omits absent optional fields from pending entries', () => {
+    const state = def.init()
+    const next = apply(state, permRecord({ type: 'permission.requested', request: request('p3') }))
+    expect(next.pendingPermissions).toEqual([{ id: 'p3' }])
+  })
+})
+
+describe('approval audit records', () => {
+  it('tracks asked → decided approval ids', () => {
+    let state = def.init()
+    state = apply(state, native('approval/asked', { id: 'ap-1' }))
+    expect(state.pendingApprovals).toEqual(['ap-1'])
+    expect(apply(state, native('approval/asked', { id: 'ap-1' }))).toBe(state)
+    state = apply(state, native('approval/asked', { id: 'ap-2' }))
+    expect(state.pendingApprovals).toEqual(['ap-1', 'ap-2'])
+    state = apply(state, native('approval/decided', { id: 'ap-1' }))
+    expect(state.pendingApprovals).toEqual(['ap-2'])
+    // Non-string or missing ids are ignored.
+    expect(apply(state, native('approval/asked', { id: 7 }))).toBe(state)
+    expect(apply(state, native('approval/decided', {}))).toBe(state)
+    expect(apply(state, native('approval/decided', { id: 'ap-2' }))).toEqual(
+      expect.objectContaining({ pendingApprovals: [] }),
+    )
+  })
+})
+
+describe('wire contract', () => {
+  it('exposes identity, version, and a pass-through view', () => {
+    expect(def.key).toBe('externalAgentRuntime')
+    expect(def.stateVersion).toBe(1)
+    const state = def.init()
+    expect(def.wire.view(state)).toBe(state)
+    expect(state).toEqual({
+      isExternal: false,
+      configOptions: [],
+      commands: [],
+      pendingPermissions: [],
+      pendingApprovals: [],
+    })
+  })
+
+  it('validates empty and populated states against the wire schema', () => {
+    expect(() => externalAgentRuntimeProjectionSchema.parse(def.init())).not.toThrow()
+    let state = def.init()
+    state = apply(state, record('binding', { binding: { agentDefinitionId: 'def-1', status: 'active' } }))
+    state = apply(state, record('status', { event: { type: 'session.state', state: 'running' } }))
+    state = apply(state, native('approval/asked', { id: 'ap-1' }))
+    expect(() => externalAgentRuntimeProjectionSchema.parse(state)).not.toThrow()
+    // An out-of-vocabulary runtime state must fail validation.
+    const bogus = JSON.parse(JSON.stringify({ ...state, runtimeState: 'bogus' }))
+    expect(() => externalAgentRuntimeProjectionSchema.parse(bogus)).toThrow()
+  })
+})

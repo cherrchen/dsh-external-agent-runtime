@@ -20,7 +20,7 @@ const MINIMUM_GIT = [2, 26, 0]
 const HOOKS_DIRECTORY = 'dsh-hooks'
 const OWNERSHIP_MARKER = '.dsh-lefthook-owned'
 const OWNERSHIP_MARKER_VERSION = 1
-const OWNERSHIP_MARKER_OWNER = 'dsh-plugin-scaffold worktree-local lefthook hooks'
+const OWNERSHIP_MARKER_OWNER = 'dsh-ear worktree-local lefthook hooks'
 const INSTALL_LOCK = 'dsh-lefthook-install.lock'
 const INSTALL_LOCK_TIMEOUT_MS = 30_000
 const INSTALL_LOCK_INITIALIZATION_TIMEOUT_MS = 5_000
@@ -28,9 +28,7 @@ const INSTALL_LOCK_POLL_MS = 50
 const ALLOW_HOOKS_PATH_OVERRIDE = 'DSH_LEFTHOOK_ALLOW_HOOKS_PATH_OVERRIDE'
 const REPOSITORY_EXTENSION_PATTERN = '^extensions\\.'
 function errorCode(error) {
-  return typeof error === 'object' && error !== null && 'code' in error
-    ? error.code
-    : undefined
+  return typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined
 }
 
 function commandFailure(command, args, result) {
@@ -70,11 +68,11 @@ function stripGitLineTerminator(output) {
 }
 
 function directFileConfigValues(root, configPath, key) {
-  return nulValues(git(
-    ['config', '--file', configPath, '--no-includes', '--null', '--get-all', key],
-    root,
-    { allowStatuses: [1] },
-  ))
+  return nulValues(
+    git(['config', '--file', configPath, '--no-includes', '--null', '--get-all', key], root, {
+      allowStatuses: [1],
+    }),
+  )
 }
 
 function parseFileConfigEntries(fields, key) {
@@ -89,11 +87,11 @@ function parseFileConfigEntries(fields, key) {
 }
 
 function includedFileConfigEntries(root, configPath, key) {
-  const fields = nulValues(git(
-    ['config', '--file', configPath, '--includes', '--null', '--show-origin', '--get-all', key],
-    root,
-    { allowStatuses: [1] },
-  ))
+  const fields = nulValues(
+    git(['config', '--file', configPath, '--includes', '--null', '--show-origin', '--get-all', key], root, {
+      allowStatuses: [1],
+    }),
+  )
   return parseFileConfigEntries(fields, key)
 }
 
@@ -104,11 +102,13 @@ function splitConfigNameValue(field, pattern) {
 }
 
 function directFileConfigMatchingEntries(root, configPath, pattern) {
-  const fields = nulValues(git(
-    ['config', '--file', configPath, '--no-includes', '--null', '--show-origin', '--get-regexp', pattern],
-    root,
-    { allowStatuses: [1] },
-  ))
+  const fields = nulValues(
+    git(
+      ['config', '--file', configPath, '--no-includes', '--null', '--show-origin', '--get-regexp', pattern],
+      root,
+      { allowStatuses: [1] },
+    ),
+  )
   if (fields.length % 2 !== 0) {
     throw new Error(`git config returned invalid matching file entries for ${pattern}`)
   }
@@ -120,11 +120,9 @@ function directFileConfigMatchingEntries(root, configPath, pattern) {
 }
 
 function effectiveConfigEntry(root, key) {
-  const fields = nulValues(git(
-    ['config', '--null', '--show-scope', '--show-origin', '--get', key],
-    root,
-    { allowStatuses: [1] },
-  ))
+  const fields = nulValues(
+    git(['config', '--null', '--show-scope', '--show-origin', '--get', key], root, { allowStatuses: [1] }),
+  )
   if (fields.length === 0) return undefined
   if (fields.length !== 3) {
     throw new Error(`git config returned an invalid scoped value for ${key}`)
@@ -135,8 +133,16 @@ function effectiveConfigEntry(root, key) {
 
 function parseGitBoolean(value, key) {
   const normalized = value.toLowerCase()
-  if (normalized === '' || normalized === 'true' || normalized === 'yes' || normalized === 'on' || normalized === '1') return true
-  if (normalized === 'false' || normalized === 'no' || normalized === 'off' || normalized === '0') return false
+  if (
+    normalized === '' ||
+    normalized === 'true' ||
+    normalized === 'yes' ||
+    normalized === 'on' ||
+    normalized === '1'
+  )
+    return true
+  if (normalized === 'false' || normalized === 'no' || normalized === 'off' || normalized === '0')
+    return false
   throw new Error(`invalid Boolean value for ${key}: ${JSON.stringify(value)}`)
 }
 
@@ -150,9 +156,7 @@ function worktreeConfigExtensionEnabled(root, commonConfigPath) {
     directFileConfigValues(root, commonConfigPath, 'extensions.worktreeConfig'),
     'extensions.worktreeConfig',
   )
-  return extensionText === undefined
-    ? false
-    : parseGitBoolean(extensionText, 'extensions.worktreeConfig')
+  return extensionText === undefined ? false : parseGitBoolean(extensionText, 'extensions.worktreeConfig')
 }
 
 function hasDirectConfigEntries(root, configPath) {
@@ -163,8 +167,9 @@ function registeredWorktreeConfigPaths(commonDirectory) {
   const paths = [join(commonDirectory, 'config.worktree')]
   const linkedDirectory = join(commonDirectory, 'worktrees')
   try {
-    const entries = readdirSync(linkedDirectory, { withFileTypes: true })
-      .sort((left, right) => left.name.localeCompare(right.name))
+    const entries = readdirSync(linkedDirectory, { withFileTypes: true }).sort((left, right) =>
+      left.name.localeCompare(right.name),
+    )
     for (const entry of entries) {
       paths.push(join(linkedDirectory, entry.name, 'config.worktree'))
     }
@@ -200,8 +205,8 @@ function assertWorktreeConfigFiles(root, commonDirectory, commonConfigPath, curr
     if (!configStat.isFile() || configStat.isSymbolicLink()) {
       const state = extensionEnabled ? 'active' : 'dormant'
       throw new Error(
-        `refusing ${state} worktree config ${JSON.stringify(configPath)} because it is not a regular file; `
-        + 'replace it with a regular worktree config or remove it before retrying',
+        `refusing ${state} worktree config ${JSON.stringify(configPath)} because it is not a regular file; ` +
+          'replace it with a regular worktree config or remove it before retrying',
       )
     }
     if (extensionEnabled) continue
@@ -209,9 +214,9 @@ function assertWorktreeConfigFiles(root, commonDirectory, commonConfigPath, curr
     const isCurrent = normalizedPath(configPath) === normalizedPath(currentConfigPath)
     const owner = isCurrent ? 'current' : 'sibling'
     throw new Error(
-      `cannot enable extensions.worktreeConfig while ${owner} dormant worktree config `
-      + `${JSON.stringify(configPath)} contains user-owned settings that enabling the extension would activate; `
-      + 'inspect and migrate those settings, then enable the extension explicitly or remove them before retrying',
+      `cannot enable extensions.worktreeConfig while ${owner} dormant worktree config ` +
+        `${JSON.stringify(configPath)} contains user-owned settings that enabling the extension would activate; ` +
+        'inspect and migrate those settings, then enable the extension explicitly or remove them before retrying',
     )
   }
 }
@@ -245,9 +250,9 @@ function planWorktreeConfigMigration(root, commonConfigPath) {
     )[0]
     if (extensionEntry !== undefined) {
       throw new Error(
-        `cannot upgrade core.repositoryFormatVersion from 0 while dormant repository extension `
-        + `${extensionEntry.name} is configured (${configSource(extensionEntry)}); `
-        + 'audit and migrate it, then set repository format 1 explicitly before retrying',
+        `cannot upgrade core.repositoryFormatVersion from 0 while dormant repository extension ` +
+          `${extensionEntry.name} is configured (${configSource(extensionEntry)}); ` +
+          'audit and migrate it, then set repository format 1 explicitly before retrying',
       )
     }
   }
@@ -259,18 +264,21 @@ function planWorktreeConfigMigration(root, commonConfigPath) {
   )
   if (worktreeText !== undefined) {
     throw new Error(
-      `cannot enable extensions.worktreeConfig while core.worktree is in the common config `
-      + `(file:${commonConfigPath}: ${JSON.stringify(worktreeText)}); `
-      + 'move it to the main worktree config first',
+      `cannot enable extensions.worktreeConfig while core.worktree is in the common config ` +
+        `(file:${commonConfigPath}: ${JSON.stringify(worktreeText)}); ` +
+        'move it to the main worktree config first',
     )
   }
 
-  const directBareText = assertSingle(directFileConfigValues(root, commonConfigPath, 'core.bare'), 'core.bare')
+  const directBareText = assertSingle(
+    directFileConfigValues(root, commonConfigPath, 'core.bare'),
+    'core.bare',
+  )
   const directBare = directBareText === undefined ? undefined : parseGitBoolean(directBareText, 'core.bare')
   if (directBare === true) {
     throw new Error(
-      `cannot enable extensions.worktreeConfig for a common config with core.bare=true `
-      + `(file:${commonConfigPath}: ${JSON.stringify(directBareText)})`,
+      `cannot enable extensions.worktreeConfig for a common config with core.bare=true ` +
+        `(file:${commonConfigPath}: ${JSON.stringify(directBareText)})`,
     )
   }
 
@@ -333,8 +341,8 @@ function lockOwnerIsAlive(owner) {
 
 function manualLockRecoveryError(lockPath, condition) {
   return new Error(
-    `${condition} Lefthook installer lock ${JSON.stringify(lockPath)}. `
-    + 'Confirm no Lefthook installer is running, remove it manually, and retry.',
+    `${condition} Lefthook installer lock ${JSON.stringify(lockPath)}. ` +
+      'Confirm no Lefthook installer is running, remove it manually, and retry.',
   )
 }
 
@@ -345,12 +353,12 @@ function lockOwnershipChangedError(lockPath) {
 function releaseInstallLock(lockPath, ownedRecord, ownedStat) {
   const currentStat = installLockStat(lockPath)
   if (
-    currentStat === undefined
-    || !currentStat.isFile()
-    || currentStat.isSymbolicLink()
-    || currentStat.dev !== ownedStat.dev
-    || currentStat.ino !== ownedStat.ino
-    || readInstallLock(lockPath) !== ownedRecord
+    currentStat === undefined ||
+    !currentStat.isFile() ||
+    currentStat.isSymbolicLink() ||
+    currentStat.dev !== ownedStat.dev ||
+    currentStat.ino !== ownedStat.ino ||
+    readInstallLock(lockPath) !== ownedRecord
   ) {
     throw lockOwnershipChangedError(lockPath)
   }
@@ -370,7 +378,7 @@ async function waitForLockTestBarrier(path) {
   const deadline = Date.now() + INSTALL_LOCK_TIMEOUT_MS
   while (!existsSync(`${path}.release`)) {
     if (Date.now() >= deadline) throw new Error(`timed out waiting for installer test barrier ${path}`)
-    await new Promise(resolveWait => setTimeout(resolveWait, INSTALL_LOCK_POLL_MS))
+    await new Promise((resolveWait) => setTimeout(resolveWait, INSTALL_LOCK_POLL_MS))
   }
 }
 
@@ -381,7 +389,7 @@ async function accessInstallLock(operation, deadline) {
       return operation()
     } catch (error) {
       if (process.platform !== 'win32' || errorCode(error) !== 'EPERM' || Date.now() >= deadline) throw error
-      await new Promise(resolveWait => setTimeout(resolveWait, INSTALL_LOCK_POLL_MS))
+      await new Promise((resolveWait) => setTimeout(resolveWait, INSTALL_LOCK_POLL_MS))
     }
   }
 }
@@ -406,11 +414,11 @@ async function acquireInstallLock(commonDirectory) {
       }
       const publishedStat = installLockStat(lockPath)
       if (
-        publishedStat === undefined
-        || !publishedStat.isFile()
-        || publishedStat.isSymbolicLink()
-        || publishedStat.dev !== ownedStat.dev
-        || publishedStat.ino !== ownedStat.ino
+        publishedStat === undefined ||
+        !publishedStat.isFile() ||
+        publishedStat.isSymbolicLink() ||
+        publishedStat.dev !== ownedStat.dev ||
+        publishedStat.ino !== ownedStat.ino
       ) {
         throw lockOwnershipChangedError(lockPath)
       }
@@ -442,9 +450,9 @@ async function acquireInstallLock(commonDirectory) {
         }
         const now = Date.now()
         if (
-          initializingLock === undefined
-          || initializingLock.dev !== existingStat.dev
-          || initializingLock.ino !== existingStat.ino
+          initializingLock === undefined ||
+          initializingLock.dev !== existingStat.dev ||
+          initializingLock.ino !== existingStat.ino
         ) {
           initializingLock = {
             deadline: now + INSTALL_LOCK_INITIALIZATION_TIMEOUT_MS,
@@ -455,7 +463,7 @@ async function acquireInstallLock(commonDirectory) {
         if (now >= initializingLock.deadline) {
           throw manualLockRecoveryError(lockPath, 'invalid')
         }
-        await new Promise(resolveWait => setTimeout(resolveWait, INSTALL_LOCK_POLL_MS))
+        await new Promise((resolveWait) => setTimeout(resolveWait, INSTALL_LOCK_POLL_MS))
         continue
       }
       initializingLock = undefined
@@ -463,7 +471,7 @@ async function acquireInstallLock(commonDirectory) {
       if (Date.now() >= deadline) {
         throw new Error(`timed out waiting for Lefthook installer lock ${lockPath}`)
       }
-      await new Promise(resolveWait => setTimeout(resolveWait, INSTALL_LOCK_POLL_MS))
+      await new Promise((resolveWait) => setTimeout(resolveWait, INSTALL_LOCK_POLL_MS))
     }
   }
 }
@@ -484,12 +492,12 @@ function parseOwnershipMarker(content) {
     return undefined
   }
   if (
-    typeof parsed !== 'object'
-    || parsed === null
-    || parsed.version !== OWNERSHIP_MARKER_VERSION
-    || parsed.owner !== OWNERSHIP_MARKER_OWNER
-    || typeof parsed.hooksPath !== 'string'
-    || !isAbsolute(parsed.hooksPath)
+    typeof parsed !== 'object' ||
+    parsed === null ||
+    parsed.version !== OWNERSHIP_MARKER_VERSION ||
+    parsed.owner !== OWNERSHIP_MARKER_OWNER ||
+    typeof parsed.hooksPath !== 'string' ||
+    !isAbsolute(parsed.hooksPath)
   ) {
     return undefined
   }
@@ -507,9 +515,10 @@ function inspectOwnedHooksDirectory(hooksPath) {
     throw new Error(`refusing to overwrite unowned hooks directory ${hooksPath}`)
   }
   const markerStat = lstatSync(markerPath)
-  const marker = markerStat.isFile() && !markerStat.isSymbolicLink() && markerStat.nlink === 1
-    ? parseOwnershipMarker(readFileSync(markerPath, 'utf8'))
-    : undefined
+  const marker =
+    markerStat.isFile() && !markerStat.isSymbolicLink() && markerStat.nlink === 1
+      ? parseOwnershipMarker(readFileSync(markerPath, 'utf8'))
+      : undefined
   if (marker === undefined) {
     throw new Error(`refusing to overwrite hooks directory with an invalid ownership marker: ${hooksPath}`)
   }
@@ -529,7 +538,7 @@ function inspectOwnedHooksDirectory(hooksPath) {
 function isRegisteredOwnedHooksPath(commonDirectory, hooksPath) {
   const normalizedHooksPath = normalizedPath(hooksPath)
   const isRegistered = registeredWorktreeConfigPaths(commonDirectory).some(
-    configPath => normalizedPath(join(dirname(configPath), HOOKS_DIRECTORY)) === normalizedHooksPath,
+    (configPath) => normalizedPath(join(dirname(configPath), HOOKS_DIRECTORY)) === normalizedHooksPath,
   )
   if (!isRegistered) return false
   return inspectOwnedHooksDirectory(hooksPath)?.hooksPath === hooksPath
@@ -553,9 +562,9 @@ function environmentWithoutCommandGitConfig() {
   for (const key of Object.keys(env)) {
     const normalized = key.toUpperCase()
     if (
-      normalized === 'GIT_CONFIG_PARAMETERS'
-      || normalized === 'GIT_CONFIG_COUNT'
-      || /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(normalized)
+      normalized === 'GIT_CONFIG_PARAMETERS' ||
+      normalized === 'GIT_CONFIG_COUNT' ||
+      /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(normalized)
     ) {
       delete env[key]
     }
@@ -568,9 +577,10 @@ function runLefthook(root, lefthook) {
   const env = environmentWithoutCommandGitConfig()
   // Node refuses to spawn Windows `.cmd` shims directly; the quoted path is
   // re-parsed by cmd.exe, while POSIX can execute its extensionless shim.
-  const result = process.platform === 'win32'
-    ? spawnSync(`"${lefthook}"`, args, { cwd: root, env, stdio: 'inherit', shell: true })
-    : spawnSync(lefthook, args, { cwd: root, env, stdio: 'inherit' })
+  const result =
+    process.platform === 'win32'
+      ? spawnSync(`"${lefthook}"`, args, { cwd: root, env, stdio: 'inherit', shell: true })
+      : spawnSync(lefthook, args, { cwd: root, env, stdio: 'inherit' })
   if (result.status !== 0) throw commandFailure(lefthook, args, result)
 }
 
@@ -596,23 +606,23 @@ function originIsFile(origin, root, configPath) {
 
 function refuseInheritedHooksPath(entry) {
   throw new Error(
-    `refusing to replace user-owned core.hooksPath (${configSource(entry)}). `
-    + `Chain those hooks through lefthook.yml, or, if this inherited path may remain active only in other worktrees, `
-    + `rerun with ${ALLOW_HOOKS_PATH_OVERRIDE}=1`,
+    `refusing to replace user-owned core.hooksPath (${configSource(entry)}). ` +
+      `Chain those hooks through lefthook.yml, or, if this inherited path may remain active only in other worktrees, ` +
+      `rerun with ${ALLOW_HOOKS_PATH_OVERRIDE}=1`,
   )
 }
 
 function refuseScopedHooksPath(entry) {
   if (entry.scope === 'command') {
     throw new Error(
-      `refusing to replace command-scoped core.hooksPath (${configSource(entry)}); `
-      + `${ALLOW_HOOKS_PATH_OVERRIDE} cannot override transient command configuration`,
+      `refusing to replace command-scoped core.hooksPath (${configSource(entry)}); ` +
+        `${ALLOW_HOOKS_PATH_OVERRIDE} cannot override transient command configuration`,
     )
   }
   if (entry.scope === 'worktree') {
     throw new Error(
-      `refusing to replace worktree-scoped core.hooksPath (${configSource(entry)}); `
-      + 'a worktree-specific custom path must be integrated or removed explicitly',
+      `refusing to replace worktree-scoped core.hooksPath (${configSource(entry)}); ` +
+        'a worktree-specific custom path must be integrated or removed explicitly',
     )
   }
   throw new Error(
@@ -643,21 +653,16 @@ async function main() {
 
   try {
     assertCommonConfigFile(commonConfigPath)
-    assertWorktreeConfigFiles(
-      root,
-      commonDirectory,
-      commonConfigPath,
-      worktreeConfigPath,
-    )
+    assertWorktreeConfigFiles(root, commonDirectory, commonConfigPath, worktreeConfigPath)
     const worktreeEntries = includedFileConfigEntries(root, worktreeConfigPath, 'core.hooksPath')
     const includedWorktreeEntry = worktreeEntries.find(
-      entry => !originIsFile(entry.origin, root, worktreeConfigPath),
+      (entry) => !originIsFile(entry.origin, root, worktreeConfigPath),
     )
     if (includedWorktreeEntry !== undefined) {
       refuseScopedHooksPath({ ...includedWorktreeEntry, scope: 'worktree' })
     }
     const worktreePath = assertSingle(
-      worktreeEntries.map(entry => entry.value),
+      worktreeEntries.map((entry) => entry.value),
       'worktree core.hooksPath',
     )
     let ownedHooksDirectory
@@ -665,24 +670,28 @@ async function main() {
     if (worktreePath !== undefined && worktreePath !== hooksPath) {
       ownedHooksDirectory = inspectOwnedHooksDirectory(hooksPath)
       const worktreePathIsRelocated = ownedHooksDirectory?.hooksPath === worktreePath
-      copiedWorktreePathIsOwned = !worktreePathIsRelocated
-        && isRegisteredOwnedHooksPath(commonDirectory, worktreePath)
+      copiedWorktreePathIsOwned =
+        !worktreePathIsRelocated && isRegisteredOwnedHooksPath(commonDirectory, worktreePath)
       if (!worktreePathIsRelocated && !copiedWorktreePathIsOwned) {
-        refuseScopedHooksPath({ origin: `file:${worktreeConfigPath}`, scope: 'worktree', value: worktreePath })
+        refuseScopedHooksPath({
+          origin: `file:${worktreeConfigPath}`,
+          scope: 'worktree',
+          value: worktreePath,
+        })
       }
     }
-    const directWorktreePathIsOwned = worktreePath !== undefined
-      && (
-        worktreePath === hooksPath
-        || ownedHooksDirectory?.hooksPath === worktreePath
-        || copiedWorktreePathIsOwned
-      )
+    const directWorktreePathIsOwned =
+      worktreePath !== undefined &&
+      (worktreePath === hooksPath ||
+        ownedHooksDirectory?.hooksPath === worktreePath ||
+        copiedWorktreePathIsOwned)
     const effectiveEntry = effectiveConfigEntry(root, 'core.hooksPath')
     if (effectiveEntry !== undefined) {
-      const effectivePathIsOwned = effectiveEntry.scope === 'worktree'
-        && effectiveEntry.value === worktreePath
-        && directWorktreePathIsOwned
-        && originIsFile(effectiveEntry.origin, root, worktreeConfigPath)
+      const effectivePathIsOwned =
+        effectiveEntry.scope === 'worktree' &&
+        effectiveEntry.value === worktreePath &&
+        directWorktreePathIsOwned &&
+        originIsFile(effectiveEntry.origin, root, worktreeConfigPath)
       if (!effectivePathIsOwned) {
         if (effectiveEntry.scope === 'command' || effectiveEntry.scope === 'worktree') {
           refuseScopedHooksPath(effectiveEntry)
@@ -698,10 +707,10 @@ async function main() {
     const migration = planWorktreeConfigMigration(root, commonConfigPath)
     ownedHooksDirectory = ensureOwnedHooksDirectory(hooksPath)
     if (
-      worktreePath !== undefined
-      && worktreePath !== hooksPath
-      && ownedHooksDirectory.hooksPath !== worktreePath
-      && !copiedWorktreePathIsOwned
+      worktreePath !== undefined &&
+      worktreePath !== hooksPath &&
+      ownedHooksDirectory.hooksPath !== worktreePath &&
+      !copiedWorktreePathIsOwned
     ) {
       throw new Error(`hooks directory ownership changed while relocating ${JSON.stringify(worktreePath)}`)
     }
@@ -713,12 +722,14 @@ async function main() {
       pathChanged = worktreePath !== hooksPath
       const installedEntry = effectiveConfigEntry(root, 'core.hooksPath')
       if (
-        installedEntry === undefined
-        || installedEntry.scope !== 'worktree'
-        || installedEntry.value !== hooksPath
-        || !originIsFile(installedEntry.origin, root, worktreeConfigPath)
+        installedEntry === undefined ||
+        installedEntry.scope !== 'worktree' ||
+        installedEntry.value !== hooksPath ||
+        !originIsFile(installedEntry.origin, root, worktreeConfigPath)
       ) {
-        throw new Error('new worktree-local core.hooksPath did not become the effective direct worktree value')
+        throw new Error(
+          'new worktree-local core.hooksPath did not become the effective direct worktree value',
+        )
       }
       runLefthook(root, lefthook)
       updateOwnershipMarker(ownedHooksDirectory.markerPath, hooksPath)
@@ -738,8 +749,8 @@ async function main() {
       if (rollbackErrors.length > 0) {
         throw new AggregateError(
           [error, ...rollbackErrors],
-          `Lefthook installation failed: ${String(error)}; `
-          + `worktree integration rollback also failed: ${rollbackErrors.map(String).join('; ')}`,
+          `Lefthook installation failed: ${String(error)}; ` +
+            `worktree integration rollback also failed: ${rollbackErrors.map(String).join('; ')}`,
         )
       }
       throw error
