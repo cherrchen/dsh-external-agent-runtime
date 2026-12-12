@@ -4,21 +4,15 @@ on:
   push:
     tags:
       - 'v*'
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing version tag to release after its main CI succeeds
-        required: true
-        type: string
 
 permissions:
   contents: read
 
 env:
-  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  RELEASE_TAG: ${{ github.ref_name }}
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -34,22 +28,14 @@ jobs:
       - name: Validate release ref
         run: |
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            test "$GITHUB_REF" = refs/heads/main
-          fi
-      - uses: actions/checkout@v4
-        with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
-          persist-credentials: false
       - name: Require successful main CI for the tagged commit
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha=$(git rev-parse HEAD)
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            test "$sha" = "$GITHUB_SHA"
-          fi
+          sha="$GITHUB_SHA"
+          test "$GITHUB_WORKFLOW_SHA" = "$sha"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$sha"
           endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$sha&per_page=1"
           for attempt in {1..350}; do
             run=$(gh api "$endpoint" --jq '.workflow_runs[0]')
@@ -64,6 +50,7 @@ jobs:
               jq -r '[.html_url, .status, .conclusion] | @tsv' <<< "$run"
               if [[ $(jq -r .status <<< "$run") == completed ]]; then
                 test "$(jq -r .conclusion <<< "$run")" = success
+                test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$sha"
                 echo "sha=$sha" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
@@ -116,16 +103,14 @@ jobs:
           node packages/plugin/scripts/check-pack.mjs "$tarball"
           echo "TARBALL=$tarball" >> "$GITHUB_ENV"
 
-      # Publish the exact archive checked above and attached to the release.
-      - name: Bootstrap dsh-ear on npm
+      # npm accepted the first release before the original runner was cancelled.
+      # Recover the immutable registry artifact, never publish this version twice.
+      - name: Recover published v0.0.1 archive
         if: env.RELEASE_TAG == 'v0.0.1'
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          test -n "$NPM_TOKEN"
-          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/bootstrap.npmrc"
-          printf '%s\n' "//registry.npmjs.org/:_authToken=\${NPM_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
-          npm publish "$TARBALL" --access public --provenance
+          curl --fail --silent --show-error --retry 3 https://registry.npmjs.org/dsh-ear/-/dsh-ear-0.0.1.tgz -o "$TARBALL"
+          echo "c6cd3b0e60d775aa4dd4f8061e657700923fc5d975bbc2205a9768c9edb99babca30a104837ebcb61804d29afbd8303491113046bb6329464b1f604cbb41c1e6  $TARBALL" | sha512sum --check
+          node packages/plugin/scripts/check-pack.mjs "$TARBALL"
 
       - name: Publish to npm via OIDC
         if: env.RELEASE_TAG != 'v0.0.1'
@@ -145,5 +130,7 @@ jobs:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/bootstrap.npmrc
         run: |
+          test -n "$NPM_TOKEN"
+          printf '%s\n' "//registry.npmjs.org/:_authToken=\${NPM_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
           npm trust github dsh-ear --repository cherrchen/dsh-ear --file release.yml --allow-publish --yes
           npm trust list dsh-ear

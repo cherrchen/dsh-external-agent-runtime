@@ -101,7 +101,7 @@ function commitAndTag(version) {
   runGit(['commit', '-m', `chore(release): ${tag}`])
   runGit(['tag', '-a', tag, '-m', tag])
   console.log(`Committed the release manifests and created annotated tag ${tag}.`)
-  console.log(`Publish it with: git push origin main --follow-tags`)
+  console.log(`Run git push origin main, wait for CI to pass, then git push origin ${tag}`)
 }
 
 function main() {

@@ -171,7 +171,8 @@ async function apiCall(
       type: 'client-request',
       rpcId: randomUUID(),
       method: endpoint,
-      payload: { args: { request } },
+      // The gateway keys arguments by the host method's parameter name.
+      payload: { args: endpoint === 'session/list' ? { _request: request } : { request } },
     }),
   })
   expect(response.status, `POST /api/${endpoint} status`).toBe(200)
@@ -419,27 +420,28 @@ describe('host SIGKILL mid-turn → interrupted closer → resume (G6.1e)', () =
 
     // Resume works: the next prompt attaches lazily on a NEW harness
     // process and completes a second turn on the SAME external session.
-    // Eager re-registration holds the session's write handle from
-    // `persistence.open` until `agents.announce` publishes the agent; a
-    // prompt landing inside that window makes the native resolver attempt
-    // its own resume and fail `session/writer-held` (upstream dedupes only
-    // its own resumes). Retry just that transient code — any other failure
-    // still throws immediately.
+    // The interrupted closer is persisted before agents.announce completes.
+    // Wait for publication before prompting, or the native resolver can still
+    // encounter the unregistered external preset during cold boot.
     await waitFor(
       async () => {
-        const result = await apiCall(child2, 'session', 'prompt', {
-          requestId: 'req-kill-2',
-          sessionId: externalSessionId,
-          mode: 'queue',
-          content: [{ type: 'text', text: 'after host crash' }],
-        })
-        if (result.ok) return true
-        if (result.error?.code === 'session/writer-held') return false
-        throw new Error(`session/prompt failed: ${JSON.stringify(result.error)}`)
+        const { items } = await apiOk<{ items: { sessionId: string; agentAvailable: boolean }[] }>(
+          child2,
+          'session',
+          'list',
+          {},
+        )
+        return items.some((item) => item.sessionId === externalSessionId && item.agentAvailable)
       },
       30_000,
-      'prompt accepted after re-registration',
+      'external agent available after re-registration',
     )
+    await apiOk(child2, 'session', 'prompt', {
+      requestId: 'req-kill-2',
+      sessionId: externalSessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text: 'after host crash' }],
+    })
     const waited = await sessionWait(child2, externalSessionId, 60_000)
     expect(waited.reason).toBe('idle')
     const after = await sessionEvents(child2, externalSessionId)

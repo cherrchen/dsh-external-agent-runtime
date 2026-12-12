@@ -9,14 +9,16 @@
 ```text
 # ① 准备：改文档与 CHANGELOG，提交
 pnpm release patch --tag   # ② 改版本号 → commit → tag v<version>
-git push origin main --follow-tags
+git push origin main
+# 等待该提交的 CI 全部通过，再推送标签
+git push origin vX.Y.Z
         ↓ 触发 .github/workflows/release.yml
 verify（等待标签提交在 main 上的 CI 通过） → publish（npm publish + GitHub Release）
 ```
 
 ## 发版前的准备
 
-发版由 tag 触发，所以一切准备都发生在打 tag **之前**，并且必须与 tag 在同一次推送里到位：
+发版由 tag 触发，所以一切准备都发生在打 tag **之前**，先推送版本提交，确认 CI 通过后再推送标签：
 
 1. **同步发布状态文档**。发布状态的唯一真源是[路线图 §进度总账](../roadmap/README.md#进度总账)，先把那里从"未发版"改成"随 `vX.Y.Z` 发版"；README 的支持版本说明与 `docs/` 下各 README 的版本句随之对齐。发版后**不要**再回头补这些句子，否则 tag 指向的树与它自己的文档不一致。
 2. **写 CHANGELOG 条目**。在 [`CHANGELOG.md`](../../CHANGELOG.md)（英文对应 [`CHANGELOG.en.md`](../../CHANGELOG.en.md)）中新增 `## [X.Y.Z] - YYYY-MM-DD`，按 Added / Changed / Fixed 归类**使用者可见**的变更，不兼容变更单独成段写在最前；末尾的比较链接要指向新 tag。中英两份必须同批更新——它们是同一份逻辑文档，中文为准。
@@ -57,11 +59,11 @@ node scripts/release-notes.mjs v0.1.0   # 本地预览，输出 markdown
 ## Tag 规范与版本一致性
 
 - tag 形如 `v0.1.0`，必须等于 `v` + **`packages/plugin/package.json`** 的 `version`（`scripts/bump-version.mjs` 只改这一个 manifest）。`release.yml` 在 publish 前强制校验，不一致直接失败——tag 与包内容永不错位。
-- 推送方式：`git push origin main --follow-tags`。
+- 先推送 main，等版本提交的 CI 通过后，再单独推送标签。
 
 ## `release.yml` 流程
 
-1. **verify** 解析标签指向的提交，仅接受本仓库 `main` 分支、`push` 事件、同一 SHA 的最新 `ci.yml` 运行。分支和标签同时推送时等待 CI 完成，不重复运行矩阵。若约 3 分钟内未找到记录、等待超时或结论不是 `success`，发布停止。CI 的 `gate` 要求全部验证与宿主测试成功。若 CI 失败，先修复或重跑该 CI。相同 SHA 的 CI 成功后可在 `main` 上执行 `gh workflow run release.yml --ref main -f tag=vX.Y.Z`，仅用于尚未发布的标签。同一标签的发布串行执行。
+1. **verify** 仅由版本标签推送触发。标签提交、工作流提交和 `main` 顶端必须一致。只接受同仓库、同一 SHA、`main` 分支、`push` 事件的最新 `ci.yml` 运行。若 CI 仍在执行则等待，不重复运行矩阵。约 3 分钟仍无匹配记录、等待超时、分支前进或结论不是 `success` 都会阻止发布。CI 的 `gate` 要求全部验证与宿主测试成功。若 CI 重跑成功且提交仍为 main 顶端，可重跑该标签的失败任务。同一标签的发布串行执行。
 2. **publish**（`needs: verify`，ubuntu-latest）：
    - 检出 verify 已确认的 SHA，再次检查标签指向，校验 tag 与 **`packages/plugin/package.json`** 的 `version` 一致（发布版本的唯一载体；根 `package.json` 是私有 workspace 根，不参与发版）；
    - `pnpm install --frozen-lockfile && pnpm build`（`lib/` 不进 git，tarball 必须现构建；client 制品须在 pack 前就绪）；
@@ -71,7 +73,7 @@ node scripts/release-notes.mjs v0.1.0   # 本地预览，输出 markdown
 
 ## 首次发布
 
-仅 `v0.0.1` 使用 GitHub Actions 的 `NPM_TOKEN` 进行首次发布和 npm 可信发布者登记。发布后核对 npm 归档、GitHub 附件和 [npm 可信发布配置](https://docs.npmjs.com/trusted-publishers/)，移除首发分支及仓库密钥。后续发布仅使用 OIDC。
+首发 `0.0.1` 已由 npm 接收，原工作流取消后不再重复发布。恢复步骤使用 npm 已发布归档，比对其 SHA-512 和包内容，再补齐 GitHub Release。npm 来源证明指向首次运行的工作流提交 `cfd2006`。首发凭证仅用于登记[可信发布者](https://docs.npmjs.com/trusted-publishers/)，后续发布只用 OIDC。
 
 ## 验证
 
