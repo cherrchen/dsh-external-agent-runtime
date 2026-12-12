@@ -36,6 +36,7 @@
     #         runtimeOptions: {}          # optional, runtime-specific
     - id: dsh-ear-service
       name: 'dsh-ear/service'
+      config: {}
     # The client-graph anchor: mounted at the bare package name so the web
     # client-module scan reads this package's `dsh.client` declaration.
     - id: dsh-ear-client

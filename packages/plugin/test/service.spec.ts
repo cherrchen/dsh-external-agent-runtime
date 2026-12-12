@@ -132,6 +132,12 @@ async function settle(): Promise<void> {
 }
 
 describe('service Config schema', () => {
+  it('defaults only an omitted row config to an empty object', () => {
+    expect(Config.parse(undefined)).toEqual({})
+    expect(() => Config.parse(null)).toThrow()
+    expect(() => Config.parse([])).toThrow()
+  })
+
   it('accepts an empty config and a full agent entry', () => {
     expect(Config.parse({})).toEqual({})
     const parsed = Config.parse({

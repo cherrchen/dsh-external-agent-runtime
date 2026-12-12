@@ -200,6 +200,10 @@ afterAll(async () => {
 describe('/api wire: externalAgentRuntime namespace', () => {
   it('listAgents returns the configured definitions over the wire', async () => {
     const agents = await apiOk<{ id: string }[]>('listAgents', {})
+    for (const agent of agents) {
+      expect(agent).not.toHaveProperty('launch')
+      expect(agent).not.toHaveProperty('runtimeOptions')
+    }
     const ids = agents.map((agent) => agent.id)
     expect(ids).toContain('wire-main')
     expect(ids).toContain('wire-perm')

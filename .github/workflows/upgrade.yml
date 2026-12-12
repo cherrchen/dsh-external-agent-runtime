@@ -121,7 +121,7 @@ jobs:
             echo
             echo "This does NOT make it a supported release. To promote it:"
             echo
-            echo '1. add it to `SUPPORTED_DSH_RELEASES` in `packages/plugin/src/compat/dsh-version.ts`;'
-            echo '2. widen every dsh `peerDependencies` range to the new allowlist;'
-            echo '3. run `pnpm compat:check` and land it as a reviewed change.'
+            echo "1. add it to \`SUPPORTED_DSH_RELEASES\` in \`packages/plugin/src/compat/dsh-version.ts\`;"
+            echo "2. widen every dsh \`peerDependencies\` range to the new allowlist;"
+            echo "3. run \`pnpm compat:check\` and land it as a reviewed change."
           } >> "$GITHUB_STEP_SUMMARY"

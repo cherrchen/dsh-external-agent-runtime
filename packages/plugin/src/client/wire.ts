@@ -274,25 +274,12 @@ export interface ExternalAgentRuntimeProjection {
   readonly usage?: ReportedUsage
 }
 
-/** How to start the harness process (mirror of contracts `AgentLaunchSpec`). */
-export interface AgentLaunchSpec {
-  readonly command: string
-  readonly args: readonly string[]
-  readonly env?: Readonly<Record<string, string>>
-}
-
-/** One configured external agent (mirror of contracts `AgentDefinition`). */
+/** Picker metadata returned by the Remote listAgents method. */
 export interface AgentDefinition {
   readonly id: string
   readonly displayName: string
   readonly runtimeId: string
-  readonly launch: AgentLaunchSpec
   readonly flavor?: string
-  readonly hostCapabilities?: {
-    readonly fileSystem?: boolean
-    readonly terminal?: boolean
-  }
-  readonly runtimeOptions?: { readonly [key: string]: JsonValue }
 }
 
 /** Result of probing one definition without creating a session. */

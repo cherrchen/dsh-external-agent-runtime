@@ -54,7 +54,16 @@ function harness(
     configSet: [] as { sessionId: string; optionId: string; value: string }[],
     permission: [] as { sessionId: string; requestId: string; outcome: PermissionOutcome }[],
   }
-  const agents = [{ id: 'def-1', displayName: 'Agent One' }]
+  const agents = [
+    {
+      id: 'def-1',
+      displayName: 'Agent One',
+      runtimeId: 'acp',
+      flavor: 'fixture',
+      launch: { command: 'demo', args: ['private'], env: { TOKEN: 'private' } },
+      runtimeOptions: { private: true },
+    },
+  ]
   const dsh = {
     runtime: {
       listAgents: () => agents,
@@ -114,9 +123,11 @@ describe('ExternalAgentRuntimeRemoteService registration', () => {
 })
 
 describe('ExternalAgentRuntimeRemoteService delegation', () => {
-  it('listAgents returns the runtime definition list', () => {
+  it('listAgents returns only public picker metadata', () => {
     const { service } = harness()
-    expect(service.listAgents({}, SIGNAL)).toEqual([{ id: 'def-1', displayName: 'Agent One' }])
+    expect(service.listAgents({}, SIGNAL)).toEqual([
+      { id: 'def-1', displayName: 'Agent One', runtimeId: 'acp', flavor: 'fixture' },
+    ])
   })
 
   it('probeAgent brands the id and maps runtime failures', async () => {

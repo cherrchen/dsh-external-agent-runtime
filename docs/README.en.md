@@ -24,7 +24,7 @@ This directory holds the project's long-term documentation and engineering knowl
 
 ## Current Documents
 
-The project is a product-agnostic DSH plugin scaffold under one hard constraint: **no package in the upstream repository (deepseek-harness) may be modified** — all deliverables are an external plugin/bundle installed via `dsh plugin add` or profile patch composition. The core documents are:
+The project is the DSH External Agent Runtime (`dsh-ear`) under one hard constraint: **no package in the upstream repository (deepseek-harness) may be modified** — all deliverables are an external plugin/bundle installed via `dsh plugin add` or profile patch composition. The core documents are:
 
 | Document                                | Location                                                                                                   |
 | --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |

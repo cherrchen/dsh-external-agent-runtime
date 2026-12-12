@@ -11,7 +11,7 @@
 ## What it is
 
 - **Compatibility gate**: an exact-version allowlist (`SUPPORTED_DSH_RELEASES`, currently `0.2.2-rc.5`). When the installed DSH release is not listed, the gate row refuses to start and every row injecting `externalAgentRuntimeCompat` never mounts — the plugin degrades to "not installed" instead of running on an unverified upstream shape.
-- **Host service**: `./service` exposes `ctx.externalAgentRuntime`, the host-side entry the browser half reaches over the Connection channel (`CHANNEL` from `./contract`).
+- **Host service** exposes `ctx.externalAgentRuntime`. The browser calls the `externalAgentRuntime` namespace over `/api`.
 - **Browser client**: `lib/client.js` ships as the closure-factory artifact the Web client-module loader accepts; the bare-package-name loader row is the only way it is discovered.
 
 ## Supported DSH releases
@@ -20,8 +20,8 @@
 | -------- | ------------------ |
 | `0.2.2`  | `0.2.2-rc.5`       |
 
-`peerDependencies` and the allowlist are kept in agreement by `pnpm compat:check`; the upgrade lane probes candidates under `DSH_EAR_COMPAT=warn` (upgrade lane only — `mixed` and `incomplete` verdicts are refused in every mode).
+`pnpm compat:check` enforces agreement between peer dependencies and the allowlist.
 
 ## Repository layout
 
-This package is one member of the `dsh-ear-workspace` pnpm workspace: `packages/contracts` (pure contracts), `packages/core` (runtime core) and `packages/testing` (test doubles) are private TypeScript-source packages inlined into this package's build output; the repository-level gates (lint, format, typecheck, arch:check, coverage, smoke, pack:check, docs:check) are defined in the root `package.json`.
+The build bundles the runtime, adapters and tool bridge. Test doubles stay in the workspace. See the [changelog](https://github.com/cherrchen/dsh-ear/blob/main/CHANGELOG.en.md) for release details.

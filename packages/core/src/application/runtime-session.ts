@@ -373,7 +373,11 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     return this.endpointHandle !== undefined
   }
 
-  async syncToolEndpoint(): Promise<void> {
+  syncToolEndpoint(): Promise<void> {
+    return this.serialized(() => this.publishLiveTools())
+  }
+
+  private async publishLiveTools(): Promise<void> {
     if (this.deps.serviceDisposed()) return
     const native = this.nativeSession
     const capabilities = native?.capabilities
@@ -403,14 +407,19 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
         transports: capabilities.tools.transports,
         gateway: this.deps.toolAuthority,
       })
-      await handle.setTools(content.descriptors)
+      try {
+        await handle.setTools(content.descriptors)
+        if (this.nativeSession === native) await native.updateToolEndpoints?.([handle.endpoint])
+      } catch (error) {
+        await this.closeLeakedEndpoint(handle)
+        throw error
+      }
+      if (this.nativeSession !== native) return this.closeLeakedEndpoint(handle)
       this.endpointHandle = handle
       this.endpointRec = { generation: handle.generation, names: content.names }
-      if (native.updateToolEndpoints !== undefined) {
-        await native.updateToolEndpoints([handle.endpoint])
-      }
     } else {
       await this.endpointHandle.setTools(content.descriptors)
+      if (this.nativeSession !== native) return
       this.endpointRec = {
         generation: this.endpointHandle.generation,
         names: content.names,
@@ -507,7 +516,7 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       this.setState('idle')
       this.kick()
     } catch (error) {
-      await this.closeLeakedEndpoint(publish)
+      await this.closeLeakedEndpoint(publish?.handle)
       this.failure = toRuntimeFailure(error)
       // The just-created native session is discarded with the failed attach.
       await this.teardownConnection({ closeNative: true })
@@ -549,17 +558,17 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
       this.setState('idle')
       this.kick()
     } catch (error) {
-      await this.closeLeakedEndpoint(publish)
+      await this.closeLeakedEndpoint(publish?.handle)
       await this.handleAttachFailure(error)
       throw error
     }
   }
 
   /** Close an endpoint opened for an attach that failed before it was published. */
-  private async closeLeakedEndpoint(publish: EndpointPublish | undefined): Promise<void> {
-    if (publish?.handle === undefined) return
+  private async closeLeakedEndpoint(handle: ToolExposureHandle | undefined): Promise<void> {
+    if (handle === undefined) return
     try {
-      await publish.handle.close()
+      await handle.close()
     } catch (error) {
       this.warn('tool endpoint close failed', error)
     }
@@ -600,7 +609,12 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     // harness: a client that connects inside session/new|resume|load must
     // already see the full list, not an empty one. A failed attach still
     // tears the handle down via closeLeakedEndpoint.
-    await handle.setTools(content.descriptors)
+    try {
+      await handle.setTools(content.descriptors)
+    } catch (error) {
+      await this.closeLeakedEndpoint(handle)
+      throw error
+    }
     return { endpoints: [handle.endpoint], handle, content }
   }
 
@@ -909,7 +923,11 @@ export class RuntimeSession implements RuntimeSessionHandle, SessionToolContext 
     if (failure !== undefined) this.failure = failure
     // A failed session voids its tool authority: grants and attachments are
     // dropped and in-flight executions abort (same as close).
-    if (state === 'failed') this.deps.toolAuthority.sessionEnded(this.id)
+    if (state === 'failed') {
+      this.queue.length = 0
+      this.checkIdle()
+      this.deps.toolAuthority.sessionEnded(this.id)
+    }
     this.emitEvent({
       type: 'session.state',
       state,

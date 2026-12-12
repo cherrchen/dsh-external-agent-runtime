@@ -31,7 +31,7 @@ dsh --profile web --dump-config | grep -A4 'dsh-ear'
 
 ## 3. 配置 agents[]
 
-外部 Agent 在 service 行的 cordis config 里声明，**默认空**——不配置就没有可创建的外部会话。把下面的行合并进你的组合 patch（与 `dsh plugin add` 写入的插件行并存）：
+首次安装后无需配置即可启用插件。省略 `config`、使用 `config: {}` 或设置 `agents: []` 都会得到空的 Agent 列表。要创建外部会话，需先在 service 行的 cordis config 里声明 Agent。把下面的行合并进你的组合 patch（与 `dsh plugin add` 写入的插件行并存）：
 
 ```yaml
 - id: dsh-ear-service

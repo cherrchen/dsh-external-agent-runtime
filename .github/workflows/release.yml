@@ -50,21 +50,14 @@ jobs:
 
       - name: Pack and verify the tarball contents
         run: |
-          pnpm --filter dsh-ear pack --pack-destination dist
-          tarball="$(ls dist/*.tgz)"
+          pnpm --filter dsh-ear pack --pack-destination "$GITHUB_WORKSPACE/dist"
+          tarball="$GITHUB_WORKSPACE/dist/dsh-ear-${GITHUB_REF_NAME#v}.tgz"
+          node packages/plugin/scripts/check-pack.mjs "$tarball"
           echo "TARBALL=$tarball" >> "$GITHUB_ENV"
-          # Full completeness gate: required members, every exports target,
-          # every cordis.patch.yml module, and every relative import the
-          # packed lib/*.js entry files follow (packs its own temp copy).
-          pnpm pack:check
 
-      # npm trusted publishing (OIDC): no static token exists in this repo.
-      # The package's Publish settings on npmjs.com list this repository and
-      # workflow; `id-token: write` above grants the OIDC claim, and pnpm
-      # exchanges it for a short-lived publish credential itself (no
-      # registry-url/npmrc auth needed).
+      # Publish the exact archive checked above and attached to the release.
       - name: Publish to npm
-        run: pnpm --filter dsh-ear publish --no-git-checks --provenance
+        run: npm publish "$TARBALL" --access public --provenance
 
       - name: Generate the release notes
         run: node scripts/release-notes.mjs "$GITHUB_REF_NAME" > release-notes.md

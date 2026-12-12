@@ -216,7 +216,11 @@ describe('DshIntegrationService delegates', () => {
     const { env, service } = harness({ bindings: [binding('external-cli', { host: 'cli' })] })
     await flush(8)
     expect(env.runtime.resumed).toHaveLength(0)
-    const live = await service.resumeSession(SessionId('external-cli'))
+    const [live, concurrent] = await Promise.all([
+      service.resumeSession(SessionId('external-cli')),
+      service.resumeSession(SessionId('external-cli')),
+    ])
+    expect(concurrent).toBe(live)
     expect(String(live.session.id)).toBe('external-cli')
     expect(service.liveAgents().get(SessionId('external-cli'))).toBe(live)
     expect(env.runtime.resumed).toEqual([{ id: 'external-cli', options: { attach: 'lazy' } }])

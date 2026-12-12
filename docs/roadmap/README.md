@@ -20,6 +20,8 @@
 | 派生    | 由使用者在派生项目中替换占位行为（`src/service.ts`、`src/client/index.ts`）并按 README 重命名                                                                                                                     | 不属于本仓库里程碑                                              | —                  | —                                                                                                            |
 | Runtime | DSH External Agent Runtime（`dsh-ear`）：Monorepo 重构、公共合同与 Port、Runtime Core（会话生命周期/输入调度/工具授权）、Test Adapter、Generic ACP Adapter、DSH Integration Adapter、合同与安全测试；里程碑 M0–M6 | 进行中（M0 完成，M1/M2 已验收，M3–M6 实现与真实验证完成待验收） | 未发版（`v0.0.0`） | [2026-12-11-external-agent-runtime-initial.md](../plans/active/2026-12-11-external-agent-runtime-initial.md) |
 
+首个发布目标为 **v0.0.1**（未发布）。详见[审查报告与发布计划](../plans/active/2026-12-12-release-review.md)。
+
 ## 版本编号口径与里程碑纪律
 
 - **脚手架仓库状态**：本仓库已从脚手架转为 DSH External Agent Runtime Framework 的产品仓库（`v0.0.0`，未发布），里程碑 M0–M6 见[实施计划](../plans/active/2026-12-11-external-agent-runtime-initial.md)；进度状态以本表为准。

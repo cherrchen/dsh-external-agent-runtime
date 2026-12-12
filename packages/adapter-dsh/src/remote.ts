@@ -93,11 +93,16 @@ export class ExternalAgentRuntimeRemoteService extends TypertRemoteService {
     super(ctx, 'externalAgentRuntimeRemote', { namespace: 'externalAgentRuntime' })
   }
 
-  /** Every configured agent definition. */
+  /** Expose only picker metadata. Launch arguments and environment stay on the host. */
   @Remote('listAgents')
   listAgents(request: EmptyRequest, signal: AbortSignal) {
     signal.throwIfAborted()
-    return this.ctx.externalAgentDsh.runtime.listAgents()
+    return this.ctx.externalAgentDsh.runtime.listAgents().map(({ id, displayName, runtimeId, flavor }) => ({
+      id,
+      displayName,
+      runtimeId,
+      ...(flavor !== undefined ? { flavor } : {}),
+    }))
   }
 
   /** Probe one definition without creating a session. */

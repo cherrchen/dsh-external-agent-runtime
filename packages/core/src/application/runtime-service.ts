@@ -66,7 +66,7 @@ class RuntimeServiceImpl implements RuntimeService {
   private readonly toolAuthority: ToolAuthority
   private readonly sessions = new Map<RuntimeSessionId, RuntimeSession>()
   private readonly pendingCreates = new Set<RuntimeSessionId>()
-  private readonly pendingResumes = new Map<RuntimeSessionId, Promise<RuntimeSession>>()
+  private disposal?: Promise<void>
   private readonly sessionDeps: RuntimeSessionDeps
   private disposed = false
 
@@ -128,6 +128,7 @@ class RuntimeServiceImpl implements RuntimeService {
     this.pendingCreates.add(sessionId)
     try {
       const existing = await this.bindings.get(sessionId)
+      this.assertAlive()
       if (existing !== undefined) {
         throw new RuntimeError('CONFLICT', `a binding for ${sessionId} already exists`, {
           details: { sessionId },
@@ -155,6 +156,7 @@ class RuntimeServiceImpl implements RuntimeService {
       }
     }
     const binding = await this.bindings.get(sessionId)
+    this.assertAlive()
     if (binding === undefined) {
       throw new RuntimeError('NOT_FOUND', `no binding for session ${sessionId}`, {
         details: { sessionId },
@@ -170,18 +172,10 @@ class RuntimeServiceImpl implements RuntimeService {
         details: { sessionId },
       })
     }
-    let pending = this.pendingResumes.get(sessionId)
-    if (pending === undefined) {
-      pending = this.doResume(sessionId, binding, options?.attach)
-      this.pendingResumes.set(sessionId, pending)
-      const clear = (): void => {
-        if (this.pendingResumes.get(sessionId) === pending) {
-          this.pendingResumes.delete(sessionId)
-        }
-      }
-      pending.then(clear, clear)
-    }
-    return pending
+    // doResume installs the handle synchronously before awaiting attach.
+    // Another reader may already have installed it during our store lookup.
+    if (this.sessions.get(sessionId) !== live) return this.resumeSession(sessionId, options)
+    return this.doResume(sessionId, binding, options?.attach)
   }
 
   getSession(sessionId: RuntimeSessionId): RuntimeSessionHandle | undefined {
@@ -198,8 +192,12 @@ class RuntimeServiceImpl implements RuntimeService {
     return this.bindings.list()
   }
 
-  async dispose(): Promise<void> {
-    if (this.disposed) return
+  dispose(): Promise<void> {
+    this.disposal ??= this.teardown()
+    return this.disposal
+  }
+
+  private async teardown(): Promise<void> {
     for (const session of [...this.sessions.values()]) {
       try {
         await session.detach()
@@ -297,7 +295,7 @@ class RuntimeServiceImpl implements RuntimeService {
   }
 
   private assertAlive(): void {
-    if (this.disposed) {
+    if (this.disposal !== undefined) {
       throw new RuntimeError('INVALID_STATE', 'runtime service is disposed')
     }
   }

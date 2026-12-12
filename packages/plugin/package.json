@@ -32,6 +32,8 @@
     "cordis.patch.yml",
     "README.md",
     "README.en.md",
+    "CHANGELOG.md",
+    "CHANGELOG.en.md",
     "LICENSE"
   ],
   "publishConfig": {
@@ -51,6 +53,7 @@
     "smoke:compose": "node scripts/smoke-compose.mjs",
     "smoke:packed": "node scripts/smoke-packed.mjs",
     "typecheck": "tsc -p tsconfig.host.json --noEmit && tsc -p tsconfig.client.json --noEmit && tsc -p tsconfig.test.json && tsc -p tsconfig.test-client.json",
+    "prepack": "node scripts/sync-changelog.mjs",
     "prepare": "pnpm run bundle"
   },
   "engines": {

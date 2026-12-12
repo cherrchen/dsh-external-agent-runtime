@@ -40,7 +40,6 @@ const agent: AgentDefinition = {
   id: 'def-1',
   displayName: 'Agent One',
   runtimeId: 'acp',
-  launch: { command: 'agent-one', args: [] },
 }
 
 const modelOption: ConfigOption = {

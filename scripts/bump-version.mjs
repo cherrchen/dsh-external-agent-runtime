@@ -96,21 +96,6 @@ function rewriteVersion(newVersion) {
 }
 
 function commitAndTag(version) {
-  // Only the release rewrite may be dirty, and untracked files are never
-  // committed (they cannot ride along into the release commit).
-  const status = runGit(['status', '--porcelain'])
-  const foreign = status.split('\n').filter((line) => {
-    if (line.trim() === '' || line.startsWith('??')) return false
-    const [xy, file] = [line.slice(0, 2), line.slice(3)]
-    if (RELEASE_MANIFESTS.includes(file)) return xy === ' D' || xy === 'D ' || xy === 'MD'
-    return true
-  })
-  if (foreign.length > 0) {
-    throw new Error(
-      'Refusing to tag: the working tree has changes other than the release manifests:\n' +
-        foreign.join('\n'),
-    )
-  }
   const tag = `v${version}`
   runGit(['add', ...RELEASE_MANIFESTS])
   runGit(['commit', '-m', `chore(release): ${tag}`])
@@ -127,7 +112,10 @@ function main() {
       readFileSync(new URL('../packages/plugin/package.json', import.meta.url), 'utf8'),
     )
     const updated = nextVersion(manifest.version, bump, pre)
+    if (!SEMVER.test(updated)) throw new Error(`Invalid version: ${updated}`)
     if (tag) {
+      const dirty = runGit(['status', '--porcelain', '--untracked-files=no'])
+      if (dirty !== '') throw new Error('Refusing to tag with uncommitted tracked changes:\n' + dirty)
       // Fail before touching the file if the tag is taken.
       const tagToCheck = `v${updated}`
       if (runGit(['tag', '-l', tagToCheck]).trim() !== '') {
@@ -137,10 +125,7 @@ function main() {
     rewriteVersion(updated)
     console.log(`${manifest.version} -> ${updated}`)
     if (tag) commitAndTag(updated)
-    else
-      console.log(
-        'package.json updated (not committed). Next: commit, then tag v' + updated + ' or rerun with --tag.',
-      )
+    else console.log('package.json updated (not committed). Next: commit, then tag v' + updated + '.')
   } catch (error) {
     console.error(String(error instanceof Error ? error.message : error))
     process.exitCode = 1

@@ -205,7 +205,7 @@ function repointWorkspace(version, cordisVersion) {
 function printInstalled() {
   const manifest = JSON.parse(readFileSync(MANIFEST, 'utf8'))
   const declared = { ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies }
-  const require = createRequire(import.meta.url)
+  const require = createRequire(MANIFEST)
   const resolved = {}
   for (const name of Object.keys(declared).filter(isDshPackage).sort()) {
     try {

@@ -20,6 +20,8 @@ This directory is the **Single Source of Truth** for cross-version roadmaps, mil
 | Derivation     | Downstream adopters replace placeholder behavior (`src/service.ts`, `src/client/index.ts`) and rename identifiers per README                                                                                                                                               | Out of scope for this repo                                                                  | —                     | —                                                                                                            |
 | Runtime        | DSH External Agent Runtime (`dsh-ear`): monorepo restructure, public contracts & ports, Runtime Core (session lifecycle / input dispatch / tool authority), Test Adapter, Generic ACP Adapter, DSH Integration Adapter, contract & security tests; milestones M0–M6        | In progress (M0 done, M1/M2 accepted, M3–M6 implemented & real-verified pending acceptance) | Unreleased (`v0.0.0`) | [2026-12-11-external-agent-runtime-initial.md](../plans/active/2026-12-11-external-agent-runtime-initial.md) |
 
+The first release target is **v0.0.1** (unreleased). See the [review and release plan](../plans/active/2026-12-12-release-review.md).
+
 ## Numbering & Milestone Discipline
 
 - **Scaffold repository state**: This repository has transitioned from scaffold to the DSH External Agent Runtime Framework product repository (`v0.0.0`, unreleased); milestones M0–M6 are tracked in the [implementation plan](../plans/active/2026-12-11-external-agent-runtime-initial.md), and release state lives in this table.

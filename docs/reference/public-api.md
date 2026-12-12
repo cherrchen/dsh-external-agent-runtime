@@ -99,17 +99,17 @@ DSH 宿主侧门面（`packages/adapter-dsh/src/service.ts`），在 `externalAg
 
 wire 通道 `/api` → namespace `externalAgentRuntime`（`packages/adapter-dsh/src/remote.ts`）。每个方法签名为 `(request, signal)`，线上参数名即 wire 字段名；`signal` 贯穿取消。宿主侧 service 名 `externalAgentRuntimeRemote`。
 
-| 方法                    | request                           | result              | 说明                                                                                                     |
-| ----------------------- | --------------------------------- | ------------------- | -------------------------------------------------------------------------------------------------------- |
-| `listAgents`            | `EmptyRequest`                    | `AgentDefinition[]` | 同 §2.1                                                                                                  |
-| `probeAgent`            | `{agentId}`                       | `AgentProbe`        | 失败映射见下                                                                                             |
-| `createExternalSession` | `{agentId, cwd}`                  | `{sessionId}`       | 完整创建事务（runtime + DSH session + agent + workspace attach）                                         |
-| `getBinding`            | `{sessionId}`                     | `RuntimeBinding`    | 无 binding → `external-agent/not-found{kind:'binding'}`                                                  |
-| `listBindings`          | `EmptyRequest`                    | `RuntimeBinding[]`  |                                                                                                          |
-| `configOptions`         | `{sessionId}`                     | `ConfigOption[]`    | 仅 live runtime 会话；冷会话 → `external-agent/not-found{kind:'runtime-session'}`（先经原生面 resume）   |
-| `setConfigOption`       | `{sessionId, optionId, value}`    | `ConfigOption[]`    | 同上 live 限制                                                                                           |
-| `respondToPermission`   | `{sessionId, requestId, outcome}` | `void`              | 同上 live 限制                                                                                           |
-| `closeSession`          | `{sessionId}`                     | `void`              | live 直接关；冷 binding lazy-close 不 spawn Harness；无 binding → `NOT_FOUND`→`external-agent/not-found` |
+| 方法                    | request                           | result             | 说明                                                                                                     |
+| ----------------------- | --------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------- |
+| `listAgents`            | `EmptyRequest`                    | 公开摘要数组       | 只返回 `id`、`displayName`、`runtimeId` 和可选的 `flavor`，完整定义仅限宿主 API                          |
+| `probeAgent`            | `{agentId}`                       | `AgentProbe`       | 失败映射见下                                                                                             |
+| `createExternalSession` | `{agentId, cwd}`                  | `{sessionId}`      | 完整创建事务（runtime + DSH session + agent + workspace attach）                                         |
+| `getBinding`            | `{sessionId}`                     | `RuntimeBinding`   | 无 binding → `external-agent/not-found{kind:'binding'}`                                                  |
+| `listBindings`          | `EmptyRequest`                    | `RuntimeBinding[]` |                                                                                                          |
+| `configOptions`         | `{sessionId}`                     | `ConfigOption[]`   | 仅 live runtime 会话；冷会话 → `external-agent/not-found{kind:'runtime-session'}`（先经原生面 resume）   |
+| `setConfigOption`       | `{sessionId, optionId, value}`    | `ConfigOption[]`   | 同上 live 限制                                                                                           |
+| `respondToPermission`   | `{sessionId, requestId, outcome}` | `void`             | 同上 live 限制                                                                                           |
+| `closeSession`          | `{sessionId}`                     | `void`             | live 直接关；冷 binding lazy-close 不 spawn Harness；无 binding → `NOT_FOUND`→`external-agent/not-found` |
 
 **错误映射**（`toRemoteError`）：runtime `NOT_FOUND`/`UNSUPPORTED`/`INVALID_INPUT` → `external-agent/not-found` / `external-agent/unsupported` / `gateway/bad-request`；其余一切（含 `UNAUTHORIZED`、`RUNTIME_*`、非 RuntimeError）→ `gateway/internal`。`getBinding`/`runtimeHandle` 的冷会话查找直接抛 `external-agent/not-found`（details `{sessionId, kind}`）。
 

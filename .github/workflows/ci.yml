@@ -55,7 +55,7 @@ jobs:
           cache: pnpm
       - name: Install the exact matrix release
         run: |
-          pin=$(node -p "require('./package.json').devDependencies['@deepseek-ai/dsh']")
+          pin=$(node -p "require('./packages/plugin/package.json').devDependencies['@deepseek-ai/dsh']")
           if [ "$DSH_MATRIX_VERSION" = "$pin" ]; then
             pnpm install --frozen-lockfile
           else

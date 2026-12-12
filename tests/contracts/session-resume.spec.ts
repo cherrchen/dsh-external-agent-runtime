@@ -165,6 +165,35 @@ describe('resumeSession', () => {
     expect(runtime.liveSessions).toBe(0)
   })
 
+  it('shares one cold session across concurrent lazy and eager resumes', async () => {
+    const f = makeFixture({ capabilities: makeCapabilities() })
+    const first = await f.service.createSession({ agentId: f.agent.id, cwd: '/w' })
+    await f.service.dispose()
+    const service = createRuntimeService({
+      runtimes: [f.runtime],
+      agents: staticAgents([f.agent]),
+      bindings: f.bindings,
+      host: f.host,
+      schemaValidator: createTestSchemaValidator(),
+    })
+    const [lazy, eager] = await Promise.all([
+      service.resumeSession(first.id, { attach: 'lazy' }),
+      service.resumeSession(first.id),
+    ])
+    expect(eager).toBe(lazy)
+    expect(eager.snapshot().state).toBe('idle')
+    expect(f.runtime.resumedSessions).toHaveLength(1)
+    await eager.close()
+  })
+
+  it('does not start a connection after disposal during a binding lookup', async () => {
+    const f = makeFixture({ capabilities: makeCapabilities() })
+    const creating = f.service.createSession({ agentId: f.agent.id, cwd: '/w' })
+    await f.service.dispose()
+    await expect(creating).rejects.toMatchObject({ code: 'INVALID_STATE' })
+    expect(f.runtime.connections).toHaveLength(0)
+  })
+
   it('returns a detached handle for lazy resume and attaches on first submit', async () => {
     const f = makeFixture({ capabilities: makeCapabilities() })
     const first = await f.service.createSession({ agentId: f.agent.id, cwd: '/w' })
@@ -398,7 +427,10 @@ describe('resumeSession', () => {
     const lazy = await f.service.resumeSession(id, { attach: 'lazy' })
     const events = collectEvents(lazy)
     await lazy.submit(textInput('go'))
+    const idle = lazy.whenIdle()
     await waitFor(() => lazy.snapshot().state === 'failed')
+    expect(lazy.snapshot().queued).toEqual([])
+    await idle
 
     expect(lazy.snapshot().failure?.code).toBe('RESUME_UNAVAILABLE')
     expect(f.bindings.peek(id)?.status).toBe('unrecoverable')

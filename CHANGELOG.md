@@ -22,5 +22,11 @@
   - **DSH Integration Adapter**（`@dsh-ear/adapter-dsh`）：外部会话作为原生 agent 发布、fail-closed `agent/created` veto、未注册 preset 哨兵（插件缺席窗口的第二道防线）、审批桥（映射到原生 ApprovalPanel，仅 allow-once/reject-once）、`externalAgentRuntime` 会话投影。
   - **MCP 工具桥**（`@dsh-ear/tool-bridge-mcp`）：会话级端点——回环 Streamable HTTP + stdio 代理，Bearer 认证。
   - **可发布包 `dsh-ear`**（`packages/plugin`）：兼容性门禁（`externalAgentRuntimeCompat`）、宿主服务行（`ctx.externalAgentRuntime`）、浏览器 client 图锚点（原生 UI 复用：会话节点渲染、徽标/配置弹窗/审批入口）、原生 Remote namespace `externalAgentRuntime`。
-  - **工程与验证**：精确版本 allowlist（当前 `0.2.2-rc.5`）、`unsupported`/`mixed`/`incomplete` 判定、`DSH_EAR_COMPAT=warn` 升级车道、协议回放与真实 Agent 验证（Devin / OpenCode / Antigravity fixture 级 VERIFIED）、真实 Host 集成车道、Playwright 浏览器 E2E、打包产物冒烟、架构边界门禁与覆盖率基线。
+  - **工程与验证**：精确版本 allowlist（当前 `0.2.2-rc.5`）、`unsupported`/`mixed`/`incomplete` 判定、升级车道、协议回放与真实 Agent 验证（Devin / OpenCode / Antigravity fixture 级 VERIFIED）、真实 Host 集成车道、Playwright 浏览器 E2E、打包产物冒烟、架构边界门禁与覆盖率基线。
 - 仓库由通用脚手架演进而来：发布包名 `dsh-ear`、仓库 `github.com/cherrchen/dsh-ear`、环境变量 `DSH_EAR_COMPAT`；记录命名空间 `plugin:dsh-ear/*`。
+
+### Fixed
+
+- 修复首次安装时未配置外部 Agent 导致插件无法启用的问题。
+- 浏览器的 Agent 选择器仅接收展示信息，启动参数、环境变量和运行时选项保留在宿主端。
+- 并发恢复同一会话时共用一个 Agent。永久恢复失败会释放空闲等待者，工具发布失败会关闭新建的端点。

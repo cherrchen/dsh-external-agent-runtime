@@ -74,6 +74,7 @@ export class DshIntegrationService extends Service {
   private inboxHandle: ProjectionHandle<InboxState> | undefined
   private externalRuntimeHandle: ProjectionHandle<ExternalAgentRuntimeProjection> | undefined
   private readonly live = new Map<SessionId, LiveExternalAgent>()
+  private readonly resuming = new Map<SessionId, Promise<LiveExternalAgent>>()
   private readonly workspaceAttachAttempted = new Set<SessionId>()
   private readonly disposers: (() => void | Promise<void>)[] = []
   private started = false
@@ -130,6 +131,8 @@ export class DshIntegrationService extends Service {
       }),
     )
     return async () => {
+      this.started = false
+      if (this.resuming.size > 0) await Promise.allSettled(this.resuming.values())
       for (const live of this.live.values()) {
         await live.dispose().catch((error: unknown) => {
           ctx.logger.warn(`external agent "${live.session.id}": dispose failed: ${String(error)}`)
@@ -181,6 +184,18 @@ export class DshIntegrationService extends Service {
     this.assertStarted()
     const existing = this.live.get(sessionId)
     if (existing !== undefined) return existing
+    const pending = this.resuming.get(sessionId)
+    if (pending !== undefined) return pending
+    const transaction = this.resumeAndPublish(sessionId)
+    this.resuming.set(sessionId, transaction)
+    try {
+      return await transaction
+    } finally {
+      this.resuming.delete(sessionId)
+    }
+  }
+
+  private async resumeAndPublish(sessionId: SessionId): Promise<LiveExternalAgent> {
     const live = await resumeExternalSession(this.lifecycleDeps(), sessionId)
     // Resume re-runs the attach so sessions created before this wiring (or
     // while the workspace was registered later) heal their grouping.
@@ -246,6 +261,8 @@ export class DshIntegrationService extends Service {
     this.assertStarted()
     const bindings = this.bindings as OpenedBindingStore
     const runtimeId = sessionId as unknown as RuntimeSessionId
+    const pending = this.resuming.get(sessionId)
+    if (pending !== undefined) await pending.catch(() => {})
     const live = this.live.get(sessionId)
     if (live !== undefined) {
       await live.runtime.close()

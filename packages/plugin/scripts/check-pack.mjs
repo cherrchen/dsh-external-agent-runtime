@@ -40,6 +40,8 @@ const REQUIRED = [
   'package/cordis.patch.yml',
   'package/README.md',
   'package/README.en.md',
+  'package/CHANGELOG.md',
+  'package/CHANGELOG.en.md',
   'package/LICENSE',
   'package/lib/index.js',
   'package/lib/client.js',
@@ -184,7 +186,8 @@ function main() {
     if (!ok) failures.push(message)
   }
 
-  const { dir, tarball } = packTarball()
+  const input = process.argv[2]
+  const { dir, tarball } = input === undefined ? packTarball() : { dir: undefined, tarball: resolve(input) }
   try {
     const members = readTarGz(tarball)
     const names = [...members.keys()].sort()
@@ -200,6 +203,11 @@ function main() {
       process.exit(1)
     }
     const pkg = JSON.parse(manifestEntry.toString('utf8'))
+    const manifest = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'))
+    assert(
+      pkg.name === PACKAGE_NAME && pkg.version === manifest.version,
+      'unexpected package name or version',
+    )
 
     for (const target of exportTargets(pkg.exports)) {
       if (!target.startsWith('./')) continue
@@ -283,7 +291,7 @@ function main() {
     }
     console.log('[pack:check] the packed artifact is complete')
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true })
   }
 }
 

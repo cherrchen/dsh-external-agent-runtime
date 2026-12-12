@@ -100,7 +100,7 @@ export function runtimeModules(): Promise<{
  */
 export async function bootWebHost(options: {
   home: string
-  overlayPath: string
+  overlayPath?: string
   workdir: string
 }): Promise<BootedHost> {
   const { profileBoot, appBoot } = await runtimeModules()
@@ -109,7 +109,7 @@ export async function bootWebHost(options: {
   const { ctx, shutdown } = await profileBoot.runProfile({
     environment,
     profile: 'web',
-    patchFiles: [options.overlayPath],
+    patchFiles: options.overlayPath === undefined ? [] : [options.overlayPath],
     args: ['--no-open', '--port', '0', '--host', '127.0.0.1'],
   })
   return { ctx, shutdown, home: options.home }

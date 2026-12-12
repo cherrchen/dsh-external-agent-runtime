@@ -78,6 +78,7 @@ export const Config = z
     agents: z.array(agentDefinitionSchema).optional(),
   })
   .strict()
+  .default({})
 
 /** Parsed service config. */
 export type ServiceConfig = z.infer<typeof Config>

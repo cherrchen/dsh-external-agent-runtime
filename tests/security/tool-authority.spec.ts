@@ -154,6 +154,53 @@ function denialReason(result: ToolInvocationResult): string {
   return match?.[1] ?? firstText(result)
 }
 
+describe('endpoint publication', () => {
+  it('opens and closes just one endpoint for concurrent live attachments', async () => {
+    const f = liveToolFixture()
+    const session = await openSession(f)
+    const owner = f.service.tools.contributor(contributorId('c.owner'))
+    await Promise.all(
+      ['first', 'second'].map((name) => {
+        const reg = owner.register(
+          { name: toolName(name), description: 'x', inputSchema: { type: 'object' } },
+          async () => ({ content: [] }),
+        )
+        return owner.attach(session.id, reg.toolId)
+      }),
+    )
+    expect(f.exposure!.opens).toHaveLength(1)
+    expect(f.exposure!.currentHandle(session.id)?.publishedTools).toHaveLength(2)
+    await session.close()
+    expect(f.exposure!.closedHandles).toHaveLength(1)
+  })
+
+  it.each(['live', 'session-start'] as const)(
+    'closes an endpoint if %s setTools fails',
+    async (injection) => {
+      const f = liveToolFixture({ injection })
+      const session = await openSession(f)
+      const owner = f.service.tools.contributor(contributorId('c.owner'))
+      const reg = owner.register(
+        { name: toolName('first'), description: 'x', inputSchema: { type: 'object' } },
+        async () => ({ content: [] }),
+      )
+      const open = f.exposure!.open.bind(f.exposure!)
+      vi.spyOn(f.exposure!, 'open').mockImplementationOnce(async (request) => {
+        const handle = await open(request)
+        vi.spyOn(handle, 'setTools').mockRejectedValueOnce(new Error('publish failed'))
+        return handle
+      })
+      await owner.attach(session.id, reg.toolId)
+      if (injection === 'session-start') {
+        await session.detach()
+        await expect(f.service.resumeSession(session.id)).rejects.toThrow('publish failed')
+      }
+      expect(f.exposure!.closedHandles).toHaveLength(1)
+      await session.close()
+    },
+  )
+})
+
 describe('registration', () => {
   it('rejects invalid names and non-object schemas with INVALID_INPUT', async () => {
     const f = liveToolFixture()

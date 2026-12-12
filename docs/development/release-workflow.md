@@ -44,7 +44,7 @@ pnpm release prerelease --pre rc   # 0.2.0 -> 0.2.0-rc.1（再跑一次 rc.2、r
 行为：
 
 - 默认只改写 `package.json` 的 `version`（保持文件其余部分逐字节不变），打印 `旧版本 -> 新版本`；
-- `--tag`：改完后把 `package.json` 单独提交（`chore(release): v<version>`）并打 annotated tag `v<version>`。工作区若有**除 `package.json` 之外**的改动或该 tag 已存在，脚本拒绝执行——发版提交不允许夹带无关变更。
+- `--tag`：改完后把 `package.json` 单独提交（`chore(release): v<version>`）并打 annotated tag `v<version>`。改写前若有任何已跟踪文件改动（包括插件 manifest）或该 tag 已存在，脚本拒绝执行——发版提交不允许夹带无关变更。
 
 ## Release Note：`scripts/release-notes.mjs`
 
@@ -65,31 +65,18 @@ node scripts/release-notes.mjs v0.1.0   # 本地预览，输出 markdown
 2. **publish**（`needs: verify`，ubuntu-latest）：
    - 校验 tag 与 **`packages/plugin/package.json`** 的 `version` 一致（发布版本的唯一载体；根 `package.json` 是私有 workspace 根，不参与发版）；
    - `pnpm install --frozen-lockfile && pnpm build`（`lib/` 不进 git，tarball 必须现构建；client 制品须在 pack 前就绪）；
-   - `pnpm --filter dsh-ear pack --pack-destination dist` 产出 `dist/dsh-ear-<version>.tgz`，`pnpm pack:check` 校验 tarball：必备文件、每个 `exports` 目标、`cordis.patch.yml` 引用的每个模块、传递依赖的共享 chunk 全部在内（见 [client-bundle-not-in-boot-graph](../troubleshooting/client-bundle-not-in-boot-graph.md)）；
-   - `pnpm --filter dsh-ear publish --no-git-checks --provenance` 发布（`--no-git-checks` 是因为 Actions 中处于 detached HEAD）；认证走 npm trusted publishing（OIDC），`package.json` 的 `repository` 字段与 job 的 `id-token: write` 权限是它的前提；
-   - 用 `gh release create` 创建 GitHub Release：正文来自 release-notes 脚本，tarball 作为 Release 资产。
+   - `pnpm --filter dsh-ear pack --pack-destination "$GITHUB_WORKSPACE/dist"` 生成唯一 tarball。插件的 prepack 从根目录同步双语 CHANGELOG，自动转换仓库文档链接。生成副本不提交；
+   - `node packages/plugin/scripts/check-pack.mjs "$tarball"` 校验该文件的包名、版本、必备文件、exports、patch 行和共享 chunk。本地 `pnpm pack:check` 默认自建临时包；
+   - `npm publish "$TARBALL" --access public --provenance` 使用 npm trusted publishing 发布同一文件，随后 `gh release create` 附上该文件及生成的说明。
 
-`pnpm publish` 的公共访问由 `package.json` 的 `publishConfig.access: "public"` 保证（无 scope 包本就公开，此字段显式声明意图）。认证完全依赖 trusted publishing：npm 侧登记的仓库 + workflow 与本次运行必须一致，否则 OIDC 换取发布凭证会被 registry 拒绝（404/403）。
+## 首次发布
 
-## 首次发版（`v0.1.0`，未完成）
+先由维护者确认 npm 包名、发布权限及[可信发布配置](https://docs.npmjs.com/trusted-publishers/)。若尚不能为新包登记该工作流，应在推送标签前确定首次授权方式。当前工作流只配置 OIDC，不会自动创建授权关系。不要把本地 dry-run 视为已获授权。
 
-首个版本直接用当时的 `0.1.0` 打出，无需 bump：
-
-```sh
-git tag -a v0.1.0 -m v0.1.0
-git push origin v0.1.0
-```
-
-`v0.1.1` 起走常规流程：
-
-```sh
-# ① 先完成「发版前的准备」并提交
-pnpm release <patch|minor|major> --tag
-git push origin main --follow-tags
-```
+完成文档准备、提交和门禁后，从插件版本 `0.0.0` 执行一次 `pnpm release 0.0.1 --tag`。核实标签、插件版本与两份 CHANGELOG 一致，再按上文推送。后续使用常规 bump。
 
 ## 验证
 
-- 发版前本地跑通与 CI 相同的完整门禁：`pnpm lint && pnpm typecheck && pnpm build && pnpm test && pnpm smoke`，外加 `pnpm compat:check`、`pnpm pack:check` 与 `pnpm docs:check`。
+- 本地执行 `pnpm compat:check && pnpm verify:all`，另跑 `pnpm test`、`pnpm test:host` 与 `pnpm test:e2e`。跨平台结果以 CI 为准。
 - 打 tag 前确认：`package.json` 的 `version`、CHANGELOG 的新条目（中英两份）与即将打出的 tag 三者指的是同一个版本。
 - 发版完成后到 [npmjs 包页面](https://www.npmjs.com/package/dsh-ear) 与 GitHub Releases 页面确认版本、附件与 Release Note。

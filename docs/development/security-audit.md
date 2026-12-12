@@ -43,6 +43,7 @@
 - 环境：`buildLaunchEnv`（同文件 :53-55）= `{...process.env, ...definition.launch.env}`——Harness **继承 Host 全部环境变量**并叠加 Agent 定义的 `launch.env`。这是有意为之：Harness 需要自己的模型凭据（如 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`）才能工作，与原生 DSH Agent 继承环境的模型一致。
 - 会话 cwd 经 ACP `session/new` 传递；进程自身 cwd 默认用户 home（`resolveProcessCwd`，可用 `runtimeOptions.processCwd` 覆盖）。
 - **边界含义**：插件无法约束 Harness 进程的 OS 权限、文件系统、网络。这是显式非目标（§4）。插件能控制的只是：不启动（无定义）、启动后不额外授权工具、观察其协议事件、在关闭时终止其进程树。
+- Remote `listAgents` 仅投影选择器元数据，排除整个 `launch`、`runtimeOptions` 等宿主配置。字段白名单由 `packages/adapter-dsh/test/unit/remote.spec.ts` 和真实 Host 的 `dsh-host-api.spec.ts` 验证。
 - `launch.env` 来自用户自己的 Agent 定义（DSH profile 配置），与原生插件配置同级信任；其值不写入日志、插件记录或 Transcript（§3.5）。
 
 ### 3.2 MCP 端点边界（贡献工具暴露面）
