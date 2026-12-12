@@ -1,9 +1,6 @@
 name: CI
 
 on:
-  # Reusable-verify entry point for release.yml: the tag build must pass the
-  # same gates (lint, typecheck, build, tests, smokes, docs) as main.
-  workflow_call:
   workflow_dispatch:
   pull_request:
   push:
@@ -222,9 +219,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The result the reusable workflow hands a caller: a skipped or cancelled
-  # matrix must never read as green, so `publish` in release.yml sees a failed
-  # verify unless EVERY upstream job ended in exactly `success`.
+  # Release relies on this run failing if any required lane is skipped or cancelled.
   gate:
     needs: [releases, verify, host-e2e]
     if: always()

@@ -11,7 +11,7 @@
 pnpm release patch --tag   # ② 改版本号 → commit → tag v<version>
 git push origin main --follow-tags
         ↓ 触发 .github/workflows/release.yml
-verify（复用 ci.yml 全部门禁） → publish（npm publish + GitHub Release）
+verify（等待标签提交在 main 上的 CI 通过） → publish（npm publish + GitHub Release）
 ```
 
 ## 发版前的准备
@@ -61,9 +61,9 @@ node scripts/release-notes.mjs v0.1.0   # 本地预览，输出 markdown
 
 ## `release.yml` 流程
 
-1. **verify**：`uses: ./.github/workflows/ci.yml`，完整复用 CI 门禁（支持版本 × 启用 OS 矩阵上的全量门禁清单、`compat:check`、组合冒烟、`pack:check` / `smoke:packed`、`docs:check`，以及钉住版本上的 `test:host` + `test:e2e` host-e2e 车道）。CI 末尾的 `gate` job（`if: always()`）只在 `releases`、`verify` 与 `host-e2e` 都恰好 `success` 时通过——矩阵被跳过或取消时 gate 失败，整个 called workflow 也随之失败。
+1. **verify** 解析标签指向的提交，仅接受本仓库 `main` 分支、`push` 事件、同一 SHA 的最新 `ci.yml` 运行。分支和标签同时推送时等待 CI 完成，不重复运行矩阵。若约 3 分钟内未找到记录、等待超时或结论不是 `success`，发布停止。CI 的 `gate` 要求全部验证与宿主测试成功。若 CI 失败，先修复或重跑该 CI。相同 SHA 的 CI 成功后可在 `main` 上执行 `gh workflow run release.yml --ref main -f tag=vX.Y.Z`，仅用于尚未发布的标签。同一标签的发布串行执行。
 2. **publish**（`needs: verify`，ubuntu-latest）：
-   - 校验 tag 与 **`packages/plugin/package.json`** 的 `version` 一致（发布版本的唯一载体；根 `package.json` 是私有 workspace 根，不参与发版）；
+   - 检出 verify 已确认的 SHA，再次检查标签指向，校验 tag 与 **`packages/plugin/package.json`** 的 `version` 一致（发布版本的唯一载体；根 `package.json` 是私有 workspace 根，不参与发版）；
    - `pnpm install --frozen-lockfile && pnpm build`（`lib/` 不进 git，tarball 必须现构建；client 制品须在 pack 前就绪）；
    - `pnpm --filter dsh-ear pack --pack-destination "$GITHUB_WORKSPACE/dist"` 生成唯一 tarball。插件的 prepack 从根目录同步双语 CHANGELOG，自动转换仓库文档链接。生成副本不提交；
    - `node packages/plugin/scripts/check-pack.mjs "$tarball"` 校验该文件的包名、版本、必备文件、exports、patch 行和共享 chunk。本地 `pnpm pack:check` 默认自建临时包；
